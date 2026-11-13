@@ -106,4 +106,5 @@ class RadioPowerProfile(ABC):
 from simulator.lora.radio_power_profile.stm32wl55_datasheet import Stm32WL55DatasheetPowerProfile
 from simulator.lora.radio_power_profile.stm32wl55 import Stm32WL55PowerProfile
 from simulator.lora.radio_power_profile.nucleowl55 import NucleoWL55PowerProfile
+from simulator.lora.radio_power_profile.ews import EwsSensorPowerProfile
 
