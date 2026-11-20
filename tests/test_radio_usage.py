@@ -4,7 +4,7 @@ from simulator.environment import simulation_env as sim
 from simulator.lora.client_radio import LoraClientRadio
 from simulator.lora.enums.radio_state import RadioState
 from simulator.lora.radio_power_profile import EwsSensorPowerProfile
-from simulator.lora.radio_usage import state_durations, update_cost
+from simulator.lora.radio_usage import radio_startups, state_durations, update_cost
 
 
 def test_update_cost_counts_only_the_window():
@@ -38,9 +38,16 @@ def test_update_cost_counts_only_the_window():
     assert cost["cmp_rx_j"] == pytest.approx(profile.RX_POWER)
     assert cost["cmp_mcu_j"] == pytest.approx(profile.MCU_RUN_POWER)
     assert cost["cmp_sleep_j"] == pytest.approx(4 * profile.SLEEP_POWER)
+    # The radio was open once in that time, a session that had begun before it.
+    assert cost["cmp_radio_startups"] == 1
+    assert cost["cmp_radio_startup_j"] == pytest.approx(profile.SESSION_ENERGY)
     assert cost["cmp_total_j"] == pytest.approx(
         profile.RX_POWER + profile.MCU_RUN_POWER + 4 * profile.SLEEP_POWER
+        + profile.SESSION_ENERGY
     )
+    assert radio_startups(radio, 0.0, 30.0) == 2
+    assert radio_startups(radio, 12.5, 19.0) == 0
+    assert radio_startups(radio, 20.5, 30.0) == 1
 
     # Charging less receiver time than was simulated turns the difference into sleep.
     cost = update_cost(radio, start=11.0, end=16.0, updated=True, rx_seconds=0.25)

@@ -200,6 +200,8 @@ def summarise(nodes: pd.DataFrame) -> pd.DataFrame:
             "rx_j": group["cmp_rx_j"].mean(),
             "mcu_j": group["cmp_mcu_j"].mean(),
             "sleep_j": group["cmp_sleep_j"].mean(),
+            "radio_startup_j": group["cmp_radio_startup_j"].mean(),
+            "radio_startups": group["cmp_radio_startups"].mean(),
             "tx_s": group["cmp_tx_s"].mean(),
             "rx_s": group["cmp_rx_s"].mean(),
             "device_time_h": group["cmp_time_s"].mean() / 3600,

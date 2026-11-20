@@ -108,16 +108,17 @@ is left out and the campaign carries on with the others.
 
 **Every device within reach of SF7** (the deployment of `papers/fuota-comparison`: 10 devices
 within 400 m, 100 kB image, no fading, an uplink per hour, energy with the EWS sensor's power
-levels from the uplink that brings a device its first setup command until it holds the image):
+levels, 752 µJ per opening of the radio included, from the uplink that brings a device its
+first setup command until it holds the image):
 
 | | Energy per device | Receiver on | Fleet updated after |
 | :-- | --: | --: | --: |
 | Bare radios, 250 B fragments, the paper's energy model | 5.64 J | 157 s | 4.4 h |
-| LoRaWAN, ladder SF7-8, 219 B fragments | 6.40 J | 172 s | 13.6 h |
-| LoRaWAN, ladder SF7-12, 48 B fragments | 9.47 J | 257 s | 15.8 h |
+| LoRaWAN, ladder SF7-8, 219 B fragments | 6.77 J | 172 s | 13.6 h |
+| LoRaWAN, ladder SF7-12, 48 B fragments | 11.1 J | 257 s | 15.8 h |
 | LoRaWAN, ladder SF7-12, Class C during the session | 876 J | 6.9 h | 15.8 h |
 
-With 5% of all frames lost the three LoRaWAN rows become 6.80 J, 10.0 J and 925 J, and every
+With 5% of all frames lost the three LoRaWAN rows become 7.19 J, 11.7 J and 925 J, and every
 device still completes in the SF7 round. The first frame goes out 8.9 h after the start (10.8 h
 with loss): one uplink interval for the group setup and the eight hours of lead time that three
 attempts per setup command ask for.

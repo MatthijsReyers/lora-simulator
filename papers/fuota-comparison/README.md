@@ -57,7 +57,9 @@ the others seconds. Results go to `data/<run name>/`, the run name ending in
 - **Energy model:** worked out afterwards from the time every device's radio spent in each
   state (`simulator/lora/radio_usage.py`), with the EWS sensor's levels for every protocol:
   receive 17.3 mW, transmit 54 mW at 10 dBm and 162 mW at 14 dBm, 18 mW for the MCU whenever
-  the radio is not off, 5 µW asleep.
+  the radio is not off, 5 µW asleep, and 752 µJ for every time the radio is opened and closed
+  again (`cmp_radio_startups`): a device that sleeps between its receive windows pays that per
+  window.
 - **Periodic traffic:** every device sends a frame of its own once per hour
   (`--uplink-interval`), update or no update: the ping of an EWS sensor, the application
   uplink of a LoRaWAN device, a small data frame of a node of Malumbres.
@@ -98,8 +100,6 @@ the devices' own, so its numbers do not compare with the others.
 
 ## Gaps
 
-- The energy of an EWS radio session (opening and closing the radio, 752 µJ) is not in the
-  shared energy model.
 - One seed: a result says nothing about the spread between deployments or loss patterns.
 - Frame loss is independent per frame and the same at every distance: no bursts of loss, no
   nodes with a worse link than others.
@@ -113,17 +113,21 @@ the devices' own, so its numbers do not compare with the others.
 
 | Protocol | Energy per device | Receiver on | Fleet updated after |
 |---|---|---|---|
-| Sequential SF on LoRaWAN, SF7-8 | 6.40 J | 172 s | 13.6 h |
-| EWS, 12 fragments per burst | 6.46 J | 177 s | 9.6 h |
+| EWS, 12 fragments per burst | 6.47 J | 177 s | 9.6 h |
+| Sequential SF on LoRaWAN, SF7-8 | 6.77 J | 172 s | 13.6 h |
 | EWS, 2 fragments per burst | 7.50 J | 180 s | 9.6 h |
-| Sequential SF on LoRaWAN, SF7-12 | 9.47 J | 257 s | 15.8 h |
-| LoRaWAN FUOTA, Class B | 11.3 J | 307 s | 17.0 h |
+| Sequential SF on LoRaWAN, SF7-12 | 11.1 J | 257 s | 15.8 h |
+| LoRaWAN FUOTA, Class B | 14.5 J | 307 s | 17.0 h |
 | LoRaWAN FUOTA, Class C | 596 J | 4.7 h | 13.6 h |
 | Broadcast only | 633 J | 5.0 h | 5.1 h |
 | Broadcast + unicast | 644 J | 5.1 h | 5.2 h |
 | Sequential SF on LoRaWAN, SF7-12, Class C | 876 J | 6.9 h | 15.8 h |
 
-- The sequential SF scheme on LoRaWAN costs 6.4 J or 9.5 J depending on whether the ladder
+- Opening the radio for every receive window is what separates the duty cycled protocols: an
+  EWS sensor opens it 4 times for an update, the sequential SF scheme 487 times with the
+  ladder up to SF8 (0.37 J) and 2120 times up to SF12 (1.6 J), LoRaWAN Class B 4340 times
+  (3.3 J).
+- The sequential SF scheme on LoRaWAN costs 6.8 J or 11.1 J depending on whether the ladder
   stops at SF8 or goes up to SF12 as in the paper: the ladder's last spreading factor sets the
   fragment size, and with 48 B fragments the image takes 2086 frames of 64 B instead of 458
   of 235 B.
@@ -139,11 +143,11 @@ The same deployment with `--loss 0.05`:
 
 | Protocol | Energy per device | Worst device | Receiver on | Fleet updated after |
 |---|---|---|---|---|
-| Sequential SF on LoRaWAN, SF7-8 | 6.80 J | 6.96 J | 182 s | 15.9 h |
-| EWS, 12 fragments per burst | 7.16 J | 7.94 J | 195 s | 12.6 h |
+| EWS, 12 fragments per burst | 7.17 J | 7.94 J | 195 s | 12.6 h |
+| Sequential SF on LoRaWAN, SF7-8 | 7.19 J | 7.36 J | 182 s | 15.9 h |
 | EWS, 2 fragments per burst | 9.36 J | 9.93 J | 228 s | 13.6 h |
-| Sequential SF on LoRaWAN, SF7-12 | 10.0 J | 10.1 J | 271 s | 18.2 h |
-| LoRaWAN FUOTA, Class B | 16.0 J | 16.6 J | 440 s | 19.5 h |
+| Sequential SF on LoRaWAN, SF7-12 | 11.7 J | 11.8 J | 271 s | 18.2 h |
+| LoRaWAN FUOTA, Class B | 19.8 J | 20.3 J | 440 s | 19.5 h |
 | LoRaWAN FUOTA, Class C | 631 J | 639 J | 5.0 h | 15.8 h |
 | Broadcast only | 792 J | 910 J | 6.2 h | 7.2 h |
 | Broadcast + unicast | 839 J | 1020 J | 6.6 h | 8.0 h |
