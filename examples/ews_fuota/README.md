@@ -79,6 +79,9 @@ Sensor 10 dBm, gateway 14 dBm. No encryption or MIC.
 | MP_HIGHEST | gateway to sensor | 6 | pool |
 | MP_CANCEL | gateway to sensor | 4 | pool |
 
+- After a transmission of its own a sensor keeps its receiver closed for 50 ms:
+  the gateway does not answer sooner. The window still ends when it would have, and the MCU
+  stays awake meanwhile.
 - Ping: CCA, transmit, 200 ms window that closes at the first frame. Up to 5 attempts with a
   backoff of 100 ms times the attempt plus up to 100 ms jitter.
 - Download: bursts of at most 1 s with 20 ms between fragments (2 fragments at SF7), an answer
@@ -121,20 +124,20 @@ transmit 54 mW at 10 dBm, MCU 18 mW while awake, 5 µW asleep, 752 µJ per radio
 
 | Wake-up | Time awake | Energy |
 |---|---|---|
-| Ping, acknowledged | 0.124 s | 6.27 mJ |
-| Ping, slot moved (twice per update) | 0.178 s | 9.87 mJ |
-| Update | 186.1 s | 6.80 J |
+| Ping, acknowledged | 0.124 s | 5.40 mJ |
+| Ping, slot moved (twice per update) | 0.178 s | 9.00 mJ |
+| Update | 186.1 s | 6.62 J |
 
 Fragments per burst, same run otherwise:
 
 | Burst | Receive window | Time awake | Energy per update |
 |---|---|---|---|
-| 1 | 3.40 s | 200.7 s | 7.54 J |
-| 2 (default) | 3.40 s | 186.1 s | 6.80 J |
-| 4 | 4.06 s | 179.4 s | 6.45 J |
-| 8 | 5.74 s | 177.4 s | 6.32 J |
-| 16 | 9.09 s | 178.9 s | 6.35 J |
-| 32 | 15.81 s | 184.8 s | 6.54 J |
+| 1 | 3.40 s | 200.7 s | 7.19 J |
+| 2 (default) | 3.40 s | 186.1 s | 6.62 J |
+| 4 | 4.06 s | 179.4 s | 6.36 J |
+| 8 | 5.74 s | 177.4 s | 6.28 J |
+| 16 | 9.09 s | 178.9 s | 6.32 J |
+| 32 | 15.81 s | 184.8 s | 6.53 J |
 
 Larger bursts save answers and turnarounds, but the last window, which runs to its timeout,
 grows with the burst.

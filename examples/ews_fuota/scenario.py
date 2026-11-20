@@ -56,6 +56,10 @@ class Scenario:
     retry_backoff: float = 0.100  # times the attempt number
     retry_jitter: float = 0.100
     gateway_ack_delay: float = 0.060  # after the end of the uplink
+    # After a transmission of its own a sensor waits this long before it opens its receiver, a
+    # fixed delay in the firmware:
+    # the gateway does not answer sooner than that. The window still ends when it would have.
+    rx_delay: float = 0.050
 
     # Clear channel assessment before every sensor transmission.
     cca_retries: int = 5

@@ -113,9 +113,9 @@ the devices' own, so its numbers do not compare with the others.
 
 | Protocol | Energy per device | Receiver on | Fleet updated after |
 |---|---|---|---|
-| EWS, 12 fragments per burst | 6.47 J | 177 s | 9.6 h |
+| EWS, 12 fragments per burst | 6.44 J | 175 s | 9.6 h |
 | Sequential SF on LoRaWAN, SF7-8 | 6.77 J | 172 s | 13.6 h |
-| EWS, 2 fragments per burst | 7.50 J | 180 s | 9.6 h |
+| EWS, 2 fragments per burst | 7.32 J | 170 s | 9.6 h |
 | Sequential SF on LoRaWAN, SF7-12 | 11.1 J | 257 s | 15.8 h |
 | LoRaWAN FUOTA, Class B | 14.5 J | 307 s | 17.0 h |
 | LoRaWAN FUOTA, Class C | 596 J | 4.7 h | 13.6 h |
@@ -143,9 +143,9 @@ The same deployment with `--loss 0.05`:
 
 | Protocol | Energy per device | Worst device | Receiver on | Fleet updated after |
 |---|---|---|---|---|
-| EWS, 12 fragments per burst | 7.17 J | 7.94 J | 195 s | 12.6 h |
+| EWS, 12 fragments per burst | 7.13 J | 7.90 J | 193 s | 12.6 h |
 | Sequential SF on LoRaWAN, SF7-8 | 7.19 J | 7.36 J | 182 s | 15.9 h |
-| EWS, 2 fragments per burst | 9.36 J | 9.93 J | 228 s | 13.6 h |
+| EWS, 2 fragments per burst | 9.16 J | 9.73 J | 217 s | 13.6 h |
 | Sequential SF on LoRaWAN, SF7-12 | 11.7 J | 11.8 J | 271 s | 18.2 h |
 | LoRaWAN FUOTA, Class B | 19.8 J | 20.3 J | 440 s | 19.5 h |
 | LoRaWAN FUOTA, Class C | 631 J | 639 J | 5.0 h | 15.8 h |

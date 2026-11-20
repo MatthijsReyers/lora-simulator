@@ -61,6 +61,7 @@ class Sensor:
         self.sessions = 0
         self.fragments = 0
         self.timed_out = False  # whether the last receive window ran to its timeout
+        self.just_sent = False  # whether nothing happened since the sensor's last transmission
         # The update as the protocol comparison counts it: from the wake-up in which the
         # gateway moved this sensor's ping to the end of the one that completed the download.
         self.update_started: float | None = None
@@ -270,6 +271,7 @@ class Sensor:
         end = self.radio.tx_end_time
         assert end is not None
         self.log.add("tx", end - airtime, self.radio.tx_frequency, len(data), frame.name, end=end)
+        self.just_sent = True
         return True
 
 
@@ -277,8 +279,17 @@ class Sensor:
         """
             One receive window: it ends at the first frame, or at the timeout unless a frame is
             being received at that moment. Returns the frame if it is a downlink for this sensor.
+
+            Right after a transmission of the sensor's own the receiver stays closed for the
+            first `rx_delay` of the window, in which the gateway does not answer yet.
         """
         radio = self.radio
+        if self.just_sent:
+            self.just_sent = False
+            delay = min(self.scenario.rx_delay, duration)
+            await radio.standby()  # a radio returns to receiving after a transmission
+            await sim.sleep(delay)
+            duration -= delay
         radio.flush_rx_queue()
         await radio.receive(continuous=True)
         opened = sim.current_time()
