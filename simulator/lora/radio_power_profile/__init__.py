@@ -19,6 +19,16 @@ class RadioPowerProfile(ABC):
         """
         return 0.0
 
+    def tcxo_startup_power(self) -> float:
+        """
+            The power consumption in watts while the radio waits for its TCXO to start up before
+            it can transmit or receive. Only radios clocked from a TCXO that the radio powers
+            itself do this (an SX126x after SetDio3AsTcxoCtrl). Defaults to the standby power.
+
+            :return: The power consumption in watts.
+        """
+        return self.standby_power()
+
     @abstractmethod
     def standby_startup_time(self) -> float:
         """

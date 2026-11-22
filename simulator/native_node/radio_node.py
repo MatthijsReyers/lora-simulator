@@ -178,6 +178,23 @@ class RadioNode(NativeNode):
             self.logger.debug(f"RadioNode::sim_already_transmitting() -> {self.radio.get_state() == RadioState.TX}")
             return self.radio.get_state() == RadioState.TX
         
+        @self.export('void(double)')
+        def sim_radio_tcxo_startup_start(startup_time: float): # pyright: ignore[reportUnusedFunction]
+            self.logger.debug(f'RadioNode::sim_radio_tcxo_startup_start(startup_time={startup_time})')
+
+            async def tcxo_task():
+                try:
+                    await self.radio.wait_for_tcxo(startup_time)
+                except SimulationFinishedException as _e:
+                    pass
+                except Exception as e:
+                    self.logger.error(f"Error while starting the TCXO: {e}")
+                finally:
+                    self.lib.sim_sleep_end()
+
+            # Like the sleep task this does NOT run in the simulator tasks, see sim_sleep_start().
+            self.loop.create_task(tcxo_task())
+
         self.cdef('void sim_tx_done_callback(int);')
         self.cdef('void sim_rx_done_callback(int, int);')
 

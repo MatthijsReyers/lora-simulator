@@ -32,6 +32,12 @@ class NucleoWL55PowerProfile(RadioPowerProfile):
     # The radio's own sleep draw is ~140 nA (datasheet), part of BOARD_SLEEP_POWER.
     _SLEEP_POWER_USAGE = 0.0
     _STANDBY_POWER_USAGE = 0.003377  # standby on the RC oscillator
+    # Waiting for the board's 32 MHz TCXO to start before a TX or RX. Measured on one board only,
+    # in the STM32 ping pong runs (measurements/stm32_ping_pong/baseline-*): 8.94 mW above
+    # standby, the same within 0.01 mW over 75 TCXO start-ups. That board's RX power agrees with
+    # _RX_POWER_USAGE within 0.1 mW. The other board drew 10.8 mW more, like it did in every
+    # state with the radio awake.
+    _TCXO_STARTUP_POWER_USAGE = 0.012317
     _RX_POWER_USAGE = {  # by bandwidth [kHz]
         125: 0.030304,
         250: 0.031807,
@@ -156,3 +162,6 @@ class NucleoWL55PowerProfile(RadioPowerProfile):
 
     def standby_power(self) -> float:
         return self._STANDBY_POWER_USAGE
+
+    def tcxo_startup_power(self) -> float:
+        return self._TCXO_STARTUP_POWER_USAGE

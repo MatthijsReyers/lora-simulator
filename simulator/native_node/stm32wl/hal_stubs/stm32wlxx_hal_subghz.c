@@ -28,6 +28,12 @@ SUBGHZ_HandleTypeDef *sim_stm32_hal_subghz_callbacks = NULL;
  * So firmware has to sleep with HAL_PWR_EnterSLEEPMode() right after starting a TX/RX, calling
  * HAL_Delay() first postpones the radio operation by that delay.
  *
+ * TCXO: once firmware configured one with RADIO_SET_TCXOMODE, the radio powers it only while it
+ * needs its crystal clock. A TX or RX started on the RC oscillator (standby on RC, and after
+ * every finished TX or RX unless RADIO_SET_TXFALLBACKMODE says otherwise) first waits the
+ * TCXOMODE timeout for the TCXO to start, as the real radio does. So does RADIO_SET_STANDBY
+ * on XOSC or RADIO_SET_FS from RC, there the firmware waits for it in that command.
+ *
  * Not modelled: FSK, CAD, RX duty cycle, RSSI/SNR readout, and the radio falling back to standby
  * after a reception (the simulated radio stays in receive mode until the next transmission).
  */
@@ -54,11 +60,18 @@ struct {
     int      power;             /* dBm, RADIO_SET_TXPARAMS */
     int      sf, bw_khz, cr;    /* RADIO_SET_MODULATIONPARAMS (cr is the denominator: 5..8) */
     int      preamble_len, fixed_len, payload_len, crc_on, iq_inverted; /* RADIO_SET_PACKETPARAMS */
+    uint32_t tcxo_timeout;      /* RADIO_SET_TCXOMODE start-up time in steps of 15.625us, 0 = no TCXO */
+    int      tcxo_running;      /* The radio runs on its TCXO, not on its RC oscillator */
+    uint8_t  fallback_mode;     /* RADIO_SET_TXFALLBACKMODE, mode after a TX or RX (0 = STDBY_RC) */
 } sim_subghz;
+
+#define SIM_SUBGHZ_FALLBACK_STDBY_XOSC 0x30
+#define SIM_SUBGHZ_FALLBACK_FS         0x40
 
 /* These live in radio_node.c / native_node.c / the Python side. */
 int sim_transmit_blocking(uint8_t *data, int len);
 int sim_receive_blocking(uint8_t *data, int len, int timeout_ms);
+void sim_radio_tcxo_startup(double startup_time);
 void sim_exit(void);
 int sim_stm32_nvic_irq_enabled(int irqn);
 extern int SIM_ERR_TIMEOUT;
@@ -71,10 +84,30 @@ void SUBGHZ_Radio_IRQHandler(void) __attribute__((weak));
  * firmware until it is done) and fire the radio interrupt.
  * Returns 0 if nothing was pending.
  */
+/* Start the TCXO if one is configured and not running yet, waiting for it like the radio does. */
+static void sim_subghz_start_tcxo(void)
+{
+    if (sim_subghz.tcxo_timeout != 0 && !sim_subghz.tcxo_running) {
+        sim_radio_tcxo_startup(sim_subghz.tcxo_timeout * 15.625e-6);
+    }
+    sim_subghz.tcxo_running = 1;
+}
+
+/* After a TX or RX the radio goes to its fallback mode, on the RC oscillator by default. */
+static void sim_subghz_fall_back(void)
+{
+    sim_subghz.tcxo_running = sim_subghz.fallback_mode == SIM_SUBGHZ_FALLBACK_STDBY_XOSC
+                           || sim_subghz.fallback_mode == SIM_SUBGHZ_FALLBACK_FS;
+}
+
 int sim_stm32_hal_subghz_run_pending(void)
 {
     int op = sim_subghz.pending_op;
     sim_subghz.pending_op = SIM_SUBGHZ_OP_NONE;
+
+    if (op != SIM_SUBGHZ_OP_NONE) {
+        sim_subghz_start_tcxo();
+    }
 
     if (op == SIM_SUBGHZ_OP_TX) {
         sim_radio_set_tx_config(
@@ -85,6 +118,7 @@ int sim_stm32_hal_subghz_run_pending(void)
         if (sim_transmit_blocking(&sim_subghz.buffer[sim_subghz.tx_base], sim_subghz.payload_len) != 0) {
             sim_exit(); /* The simulation is over */
         }
+        sim_subghz_fall_back();
         sim_subghz.irq_status |= SIM_SUBGHZ_IRQ_TX_DONE;
     }
     else if (op == SIM_SUBGHZ_OP_RX) {
@@ -102,8 +136,11 @@ int sim_stm32_hal_subghz_run_pending(void)
             sim_subghz.irq_status |= SIM_SUBGHZ_IRQ_RX_DONE;
             if (sim_subghz.rx_continuous) {
                 sim_subghz.pending_op = SIM_SUBGHZ_OP_RX;
+            } else {
+                sim_subghz_fall_back();
             }
         } else if (res == SIM_ERR_TIMEOUT && !sim_is_finished()) {
+            sim_subghz_fall_back();
             sim_subghz.irq_status |= SIM_SUBGHZ_IRQ_TIMEOUT;
         } else {
             sim_exit();
@@ -433,6 +470,9 @@ HAL_StatusTypeDef HAL_SUBGHZ_ExecSetCmd(
         case RADIO_CLR_IRQSTATUS:           needed = 2; break;
         case RADIO_SET_TX:                  needed = 3; break;
         case RADIO_SET_RX:                  needed = 3; break;
+        case RADIO_SET_TCXOMODE:            needed = 4; break;
+        case RADIO_SET_TXFALLBACKMODE:      needed = 1; break;
+        case RADIO_SET_STANDBY:             needed = 1; break;
         default: break;
     }
     if (Size < needed) {
@@ -510,9 +550,32 @@ HAL_StatusTypeDef HAL_SUBGHZ_ExecSetCmd(
         }
 
         case RADIO_SET_SLEEP:
+            sim_subghz.pending_op = SIM_SUBGHZ_OP_NONE;
+            sim_subghz.tcxo_running = 0;
+            break;
+
         case RADIO_SET_STANDBY:
+            sim_subghz.pending_op = SIM_SUBGHZ_OP_NONE;
+            if (pBuffer[0] == 0x01) {
+                sim_subghz_start_tcxo(); /* standby on XOSC */
+            } else {
+                sim_subghz.tcxo_running = 0; /* standby on RC */
+            }
+            break;
+
         case RADIO_SET_FS:
             sim_subghz.pending_op = SIM_SUBGHZ_OP_NONE;
+            sim_subghz_start_tcxo();
+            break;
+
+        case RADIO_SET_TCXOMODE:
+            /* First byte is the TCXO voltage, then the start-up timeout in steps of 15.625us. */
+            sim_subghz.tcxo_timeout = ((uint32_t)pBuffer[1] << 16) | (pBuffer[2] << 8) | pBuffer[3];
+            sim_subghz.tcxo_running = 0;
+            break;
+
+        case RADIO_SET_TXFALLBACKMODE:
+            sim_subghz.fallback_mode = pBuffer[0];
             break;
 
         /* Hardware setup that has no equivalent in the simulator. */
@@ -520,8 +583,6 @@ HAL_StatusTypeDef HAL_SUBGHZ_ExecSetCmd(
         case RADIO_CALIBRATE:
         case RADIO_CALIBRATEIMAGE:
         case RADIO_SET_REGULATORMODE:
-        case RADIO_SET_TCXOMODE:
-        case RADIO_SET_TXFALLBACKMODE:
         case RADIO_SET_RFSWITCHMODE:
         case RADIO_SET_STOPRXTIMERONPREAMBLE:
         case RADIO_SET_LORASYMBTIMEOUT:

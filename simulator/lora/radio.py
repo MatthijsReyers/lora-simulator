@@ -195,7 +195,8 @@ class LoraRadio(ABC):
         )
 
 
-    def _set_state(self, state: RadioState) -> None:
+    def _set_state(self, state: RadioState, override: float|None = None) -> None:
+        """ :param override: Power drawn instead of what the profile gives for this state [W]. """
         self.logger.debug(f"radio={self._radio_id} set_state(state={state})")
         self.__radio_state = state
         self.__state_log.append((sim.current_time(), state))
@@ -208,7 +209,23 @@ class LoraRadio(ABC):
                 power = self.power_profile.tx_power(self._tx_power, self._tx_config)
             case RadioState.STANDBY:
                 power = self.power_profile.standby_power()
-        self.power_consumer.set_power_consumption(power)
+        self.power_consumer.set_power_consumption(power if override is None else override)
+
+
+    async def wait_for_tcxo(self, startup_time: float) -> None:
+        """
+            Starts the radio's TCXO and waits startup_time seconds for it to settle, drawing the
+            profile's tcxo_startup_power(). An SX126x clocked from a TCXO does this every time it
+            is told to transmit or receive while it runs on its RC oscillator, that is, after
+            standby on RC and after every finished TX or RX. The radio is in standby afterwards.
+        """
+        self.logger.debug(f"radio={self._radio_id} wait_for_tcxo(startup_time={startup_time})")
+        if self.__radio_state == RadioState.TX:
+            raise RuntimeError("Cannot start the TCXO while radio is transmitting.")
+        if self.__radio_state == RadioState.OFF:
+            await self.standby()
+        self._set_state(RadioState.STANDBY, override=self.power_profile.tcxo_startup_power())
+        await sim.sleep(startup_time)
 
 
     async def standby(self) -> None:

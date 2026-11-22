@@ -17,13 +17,21 @@ void sim_error(const char *msg) {
     exit(1);
 }
 
+void sim_sleep_wait(void);
+
 /**
  * Sleep for the given duration (in seconds), this is equivalent to calling sim.sleep() in Python.
  */
 void sim_sleep(double duration) {
     // Tell the Python side code to create a new async sleep task.
     sim_sleep_start(duration);
+    sim_sleep_wait();
+}
 
+/**
+ * Wait until the Python side calls sim_sleep_end(), for a sleep task started from C.
+ */
+void sim_sleep_wait(void) {
     // Wait for the Python/simulator side of things to setup the simulation in the async runtime
     // and then wait for the sleep to finish.
     pthread_mutex_lock(&sim_sleep_mutex);

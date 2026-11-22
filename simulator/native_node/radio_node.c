@@ -118,6 +118,15 @@ int sim_receive_blocking_no_timeout(uint8_t* data, int len) {
     return sim_receive_blocking(data, len, -1);
 }
 
+/**
+ * Start the radio's TCXO and wait the given time (in seconds) for it to settle, the radio draws
+ * its TCXO start-up power meanwhile.
+ */
+void sim_radio_tcxo_startup(double startup_time) {
+    sim_radio_tcxo_startup_start(startup_time);
+    sim_sleep_wait();
+}
+
 /** 
  * DO NOT CALL DIRECTLY!
  * Callback for simulator to indicate when the radio state machine changes.
