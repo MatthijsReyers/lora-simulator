@@ -34,6 +34,9 @@ SUBGHZ_HandleTypeDef *sim_stm32_hal_subghz_callbacks = NULL;
  * TCXOMODE timeout for the TCXO to start, as the real radio does. So does RADIO_SET_STANDBY
  * on XOSC or RADIO_SET_FS from RC, there the firmware waits for it in that command.
  *
+ * Buffer: HAL_SUBGHZ_WriteBuffer() and HAL_SUBGHZ_ReadBuffer() block the firmware for as long
+ * as copying the bytes over the radio's SPI bus takes, see STM32Node.subghz_time_per_byte.
+ *
  * Not modelled: FSK, CAD, RX duty cycle, RSSI/SNR readout, and the radio falling back to standby
  * after a reception (the simulated radio stays in receive mode until the next transmission).
  */
@@ -84,6 +87,21 @@ void SUBGHZ_Radio_IRQHandler(void) __attribute__((weak));
  * firmware until it is done) and fire the radio interrupt.
  * Returns 0 if nothing was pending.
  */
+/* Copying the radio's data buffer over its SPI bus takes time, see STM32Node.subghz_time_per_byte.
+   sim_stm32_subghz_buffer_time() is a Python callback (stm32_node.py), cffi declares it. */
+void sim_sleep(double duration);
+
+static void sim_subghz_buffer_busy(uint16_t size)
+{
+    double busy = sim_stm32_subghz_buffer_time(size);
+    if (busy > 0.0) {
+        sim_sleep(busy);
+        if (sim_is_finished()) {
+            sim_exit();
+        }
+    }
+}
+
 /* Start the TCXO if one is configured and not running yet, waiting for it like the radio does. */
 static void sim_subghz_start_tcxo(void)
 {
@@ -430,6 +448,7 @@ HAL_StatusTypeDef HAL_SUBGHZ_WriteBuffer(
         return HAL_ERROR;
     }
     memcpy(&sim_subghz.buffer[Offset], pBuffer, Size);
+    sim_subghz_buffer_busy(Size);
     return HAL_OK;
 }
 
@@ -443,6 +462,7 @@ HAL_StatusTypeDef HAL_SUBGHZ_ReadBuffer(
         return HAL_ERROR;
     }
     memcpy(pBuffer, &sim_subghz.buffer[Offset], Size);
+    sim_subghz_buffer_busy(Size);
     return HAL_OK;
 }
 

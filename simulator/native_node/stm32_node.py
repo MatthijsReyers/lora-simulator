@@ -30,8 +30,11 @@ class STM32Node(RadioNode):
     _STM32_RADIO_STUBS = path.join(_STM32_DIR, 'radio_driver_stubs')
     _STM32_RADIO_SOURCES = sorted(glob.glob(f'{_STM32_RADIO_STUBS}/*.c'))
 
+    # Time per byte copied to/from the radio's buffer (HAL_SUBGHZ_Write/ReadBuffer()), at 4 MHz with SPI prescaler 4
+    SUBGHZ_TIME_PER_BYTE = 35e-6
+
     # CPU time per byte sent with HAL_UART_Transmit()
-    UART_CPU_TIME_PER_BYTE = (7.38e-3 - 36 * 10 / 115200) / 36
+    UART_CPU_TIME_PER_BYTE = (7.38e-3 - 4 * SUBGHZ_TIME_PER_BYTE - 36 * 10 / 115200) / 36
 
 
     def __init__(
@@ -45,6 +48,7 @@ class STM32Node(RadioNode):
             boot_delay: float = 0.0,
             uid: Tuple[int, int, int] | None = None,
             uart_cpu_time_per_byte: float = UART_CPU_TIME_PER_BYTE,
+            subghz_time_per_byte: float = SUBGHZ_TIME_PER_BYTE,
         ):
         """
         :param uid: The chip's 96-bit unique device ID as three 32-bit words, what firmware reads
@@ -52,6 +56,7 @@ class STM32Node(RadioNode):
         """
         self._uid = uid
         self.uart_cpu_time_per_byte = uart_cpu_time_per_byte
+        self.subghz_time_per_byte = subghz_time_per_byte
         # The order matters: the stubs, then firmware_stdio.h, then the firmware itself.
         sources = [*self._STM32_HAL_SOURCES, self._STM32_FIRMWARE_STDIO, *(extra_source_files or [])]
         hal_includes = [self._STM32_HAL_SHIM_DIR, self._STM32_RADIO_SHIM_DIR]
@@ -93,6 +98,11 @@ class STM32Node(RadioNode):
         def sim_stm32_uid(word: int) -> int: # pyright: ignore[reportUnusedFunction]
             uid = self._uid or (self.radio._radio_id, 0xDEADBEEF, 0x12345678)
             return uid[word] & 0xFFFFFFFF
+
+        # How long HAL_SUBGHZ_WriteBuffer() / ReadBuffer() of this many bytes keep the firmware busy [s].
+        @self.export('double(int)')
+        def sim_stm32_subghz_buffer_time(size: int) -> float: # pyright: ignore[reportUnusedFunction]
+            return size * self.subghz_time_per_byte
 
         # HAL_UART_Transmit() and printf() hand their bytes over here. Returns how long the
         # firmware is busy sending them [s], a negative wire_time means it takes no time.
