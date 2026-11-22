@@ -19,6 +19,17 @@ class RadioPowerProfile(ABC):
         """
         return 0.0
 
+    def rx_done_delay(self, config: LoraConfig) -> float:
+        """
+            Get the time in seconds from the end of a transmission to the receiver being done
+            with the packet (RxDone): the receiver keeps receiving, and drawing receive power,
+            that much longer than the transmitter transmits. Defaults to 0.
+
+            :param config: The radio configuration the packet was received with.
+            :return: The delay in seconds.
+        """
+        return 0.0
+
     def tcxo_startup_power(self) -> float:
         """
             The power consumption in watts while the radio waits for its TCXO to start up before

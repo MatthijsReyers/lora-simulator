@@ -103,6 +103,16 @@ class NucleoWL55PowerProfile(RadioPowerProfile):
         },
     }
 
+    # From the end of a transmission (the transmitter's power drops) to the end of its reception
+    # (the receiver's power drops), at 125 kHz, by spreading factor [s]. Measured with two
+    # boards in the STM32 ping pong runs (measurements/stm32_ping_pong/), median of 25 packets
+    # each way, the mean of both ways so the Joulescopes' clock offset drops out. It does not
+    # depend on the payload (4, 64 and 200 bytes at SF7) and grows from 0.63 of a symbol at SF7
+    # to 0.93 at SF12. Other bandwidths are not measured, they are scaled by the symbol time.
+    _RX_DONE_DELAY_125KHZ = {
+        7: 0.640e-3, 8: 1.370e-3, 9: 2.995e-3, 10: 6.740e-3, 11: 14.270e-3, 12: 30.505e-3,
+    }
+
     def __init__(self,
             randomize: bool = False,
             tx_setup: Literal['middleware', 'lp_14dbm'] = 'middleware',
@@ -165,3 +175,9 @@ class NucleoWL55PowerProfile(RadioPowerProfile):
 
     def tcxo_startup_power(self) -> float:
         return self._TCXO_STARTUP_POWER_USAGE
+
+    def rx_done_delay(self, config: LoraConfig) -> float:
+        delay = self._RX_DONE_DELAY_125KHZ.get(int(config.spreading_factor))
+        if delay is None:
+            return 0.0
+        return delay * 125 / config.bandwidth.to_khz()

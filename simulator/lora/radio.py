@@ -87,6 +87,9 @@ class LoraRadio(ABC):
         ):
         self.__rx_queue = Queue()
         self.__idle_waiters: list[asyncio.Event] = []
+        # Received packets waiting out the power profile's rx_done_delay(), see wait_for_rx_done().
+        self.__finishing = 0
+        self.__rx_done_waiters: list[asyncio.Event] = []
         self.position = position
         self.__radio_state = RadioState.OFF
         self._tx_config = LoraConfig()
@@ -691,14 +694,16 @@ class LoraRadio(ABC):
 
             # Did we successfully receive the whole packet?
             if metadata.received_successfully() and not delivered:
-                self.logger.debug(f"putting packet into rx queue: {metadata.packet}")
                 delivered = True
-                metadata.arrival_time = sim.current_time()
-                await self.__rx_queue.put((metadata.packet, metadata))
-
-                # Turn off the radio if it was not in continuous receive mode
-                if self.__radio_state == RadioState.RX and not self._rx_continuous:
-                    self._set_state(RadioState.OFF)
+                # The receiver is done with the packet a little after the transmission ended,
+                # until then it keeps receiving. This runs inside the sender's transmission, so
+                # waiting for that happens in a task of its own.
+                delay = self.power_profile.rx_done_delay(rx_chain.config)
+                if delay > 0:
+                    self.__finishing += 1
+                    await sim.start_child_task(self.__deliver_after(delay, metadata))
+                else:
+                    await self.__deliver(metadata)
 
             elif not metadata.received_successfully():
                 self.logger.debug(f"radio={self._radio_id} packet lost due to {metadata}")
@@ -708,6 +713,51 @@ class LoraRadio(ABC):
             for waiter in self.__idle_waiters:
                 await sim.schedule_event_no_await(waiter, sim.next_tick())
             self.__idle_waiters.clear()
+
+
+    async def __deliver(self, metadata: PacketMetadata):
+        """ Hands a received packet to whoever waits for it (RxDone). """
+        self.logger.debug(f"putting packet into rx queue: {metadata.packet}")
+        metadata.arrival_time = sim.current_time()
+        await self.__rx_queue.put((metadata.packet, metadata))
+
+        # Turn off the radio if it was not in continuous receive mode
+        if self.__radio_state == RadioState.RX and not self._rx_continuous:
+            self._set_state(RadioState.OFF)
+
+
+    async def __deliver_after(self, delay: float, metadata: PacketMetadata):
+        """
+            Delivers a received packet after the power profile's rx_done_delay(). If the radio
+            stopped receiving in the meantime (it transmits, went to standby) the packet is lost,
+            like a real radio drops a reception it is pulled out of.
+        """
+        try:
+            await sim.sleep(delay)
+            if self.__radio_state != RadioState.RX:
+                self.logger.debug(f"radio={self._radio_id} left receive mode before RxDone, dropped {metadata.packet}")
+                return
+            await self.__deliver(metadata)
+        finally:
+            self.__finishing -= 1
+            if self.__finishing == 0 and self.__rx_done_waiters:
+                for waiter in self.__rx_done_waiters:
+                    await sim.schedule_event_no_await(waiter, sim.next_tick())
+                self.__rx_done_waiters.clear()
+
+
+    async def wait_for_rx_done(self) -> None:
+        """
+            Block until the radio is done with every packet it finished receiving: a packet is
+            delivered (or dropped) the power profile's rx_done_delay() after its transmission
+            ended. Use after wait_for_channel_idle() to pick up a packet that was on the air.
+        """
+        while self.__finishing > 0:
+            event = asyncio.Event()
+            self.__rx_done_waiters.append(event)
+            await sim.schedule_event_wait(event, sim.last_tick())
+            if event in self.__rx_done_waiters:
+                self.__rx_done_waiters.remove(event)
 
 
     def __can_receive(self, packet: LoraPacket, rx_chain: RxChain) -> bool:

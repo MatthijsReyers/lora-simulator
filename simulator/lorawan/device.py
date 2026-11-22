@@ -633,6 +633,7 @@ class LoRaWanDevice:
         if not self.radio.carrier_sense_instant():
             return None
         await self.radio.wait_for_channel_idle()
+        await self.radio.wait_for_rx_done()
         pending = await self.radio.receive_data_nowait(metadata=True)
         if pending is None:
             return None
