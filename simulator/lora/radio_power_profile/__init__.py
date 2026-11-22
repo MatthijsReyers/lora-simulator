@@ -63,7 +63,9 @@ class RadioPowerProfile(ABC):
     def tx_startup_time(self, power: float|int, config: LoraConfig) -> float:
         """
             Get the time in seconds it takes for the radio to power up and be ready to transmit.
-            
+            The radio draws tx_power() for this long before the packet goes on the air, so a
+            transmission lasts this plus the packet's air time.
+
             Practically this value is measured as the difference between how long we expect the
             radio to be running according to the `estimate_air_time` function and how long the
             radio is actually consuming full TX power.

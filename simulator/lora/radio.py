@@ -514,6 +514,12 @@ class LoraRadio(ABC):
 
         self._set_state(RadioState.TX)
 
+        # The radio draws TX power while it starts its synthesizer and ramps up its power
+        # amplifier, the packet only goes on the air after that (the profile's tx_startup_time()).
+        startup = self.power_profile.tx_startup_time(self._tx_power, self._tx_config)
+        if startup > 0:
+            await sim.sleep(startup)
+
         packet = LoraPacket(
             payload=data,
             tx_power=self._tx_power,
