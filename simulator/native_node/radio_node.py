@@ -60,7 +60,8 @@ class RadioNode(NativeNode):
         """
         if extra_source_files is None:
             extra_source_files = []
-        extra_source_files = list(set(extra_source_files))  # Ensure it's a mutable list
+        # A copy without duplicates, in the given order: sources are compiled as one, in order.
+        extra_source_files = list(dict.fromkeys(extra_source_files))
         extra_source_files.append(
             path.dirname(path.realpath(__file__))+'/radio_node.c'
         )

@@ -37,8 +37,13 @@ typedef struct {
     HAL_UART_StateTypeDef State;
 } UART_HandleTypeDef;
 
+#define UART_WORDLENGTH_7B   0x10000000U
 #define UART_WORDLENGTH_8B   0x00000000U
+#define UART_WORDLENGTH_9B   0x00001000U
+#define UART_STOPBITS_0_5    0x00001000U
 #define UART_STOPBITS_1      0x00000000U
+#define UART_STOPBITS_1_5    0x00003000U
+#define UART_STOPBITS_2      0x00002000U
 #define UART_PARITY_NONE     0x00000000U
 #define UART_MODE_TX_RX      0x0000000CU
 #define UART_HWCONTROL_NONE  0x00000000U
@@ -47,9 +52,9 @@ typedef struct {
 static inline HAL_StatusTypeDef HAL_UART_Init(UART_HandleTypeDef *huart) {
     UNUSED(huart); return HAL_OK;
 }
-static inline HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *huart, const uint8_t *pData, uint16_t Size, uint32_t Timeout) {
-    UNUSED(huart); UNUSED(pData); UNUSED(Size); UNUSED(Timeout); return HAL_OK;
-}
+/* Implemented in hal_stubs/stm32wlxx_hal_uart.c: hands the bytes to STM32Node.on_uart_putchar()
+   and takes as long as sending them does. */
+HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *huart, const uint8_t *pData, uint16_t Size, uint32_t Timeout);
 static inline HAL_StatusTypeDef HAL_UART_Receive(UART_HandleTypeDef *huart, uint8_t *pData, uint16_t Size, uint32_t Timeout) {
     UNUSED(huart); UNUSED(pData); UNUSED(Size); UNUSED(Timeout); return HAL_OK;
 }
