@@ -13,9 +13,9 @@ pipenv run python papers/fuota-comparison/main.py --nodes 10 --radius 400 --firm
 ```
 
 Other options: `--exponent`, `--shadowing`, `--sensitivity`, `--loss`, `--duty-cycle`,
-`--uplink-interval`, `--class-b-periodicity`, `--seed`, `--only <protocol names>` (reruns those
+`--uplink-interval`, `--class-b-periodicity`, `--class-b-unicast-slots`, `--seed`, `--only <protocol names>` (reruns those
 and keeps the earlier results of the others), `--jobs`. The two LoRaWAN runs take about three minutes
-each, the three of the sequential SF scheme on LoRaWAN about two,
+each, the sequential SF scheme on LoRaWAN about two,
 the others seconds. Results go to `data/<run name>/`, the run name ending in
 `_loss<share>` when there is loss (and likewise for the exponent, shadowing and sensitivity):
 
@@ -31,9 +31,9 @@ the others seconds. Results go to `data/<run name>/`, the run name ending in
 
 | Name | Protocol | Implementation |
 |---|---|---|
-| `ews_burst2`, `ews_burst12` | EWS multi-packet download, 2 or 12 fragments per burst | `examples/ews_fuota` |
+| `ews_burst12` | EWS multi-packet download, 12 fragments per burst (the firmware's own 2 per burst is commented out in `main.py`) | `examples/ews_fuota` |
 | `lorawan_class_b`, `lorawan_class_c` | LoRaWAN FUOTA (TS003, TS004, TS005) | `examples/lorawan_fuota` |
-| `sequential_sf_lorawan`, `sequential_sf_lorawan_sf7_8`, `sequential_sf_lorawan_class_c` | Rateless multicast over a spreading factor ladder (Borkotoky 2025), as a campaign on the LoRaWAN stack | `papers/fuota-sequential-sf-2025-lorawan` |
+| `sequential_sf_lorawan_sf7_8` | Rateless multicast over a spreading factor ladder (Borkotoky 2025), as a campaign on the LoRaWAN stack | `papers/fuota-sequential-sf-2025-lorawan` |
 | `broadcast_only`, `broadcast_unicast` | Raw LoRa broadcast with bitmap repair (Malumbres 2024) | `papers/fuota-unicast-broadcast-2024` |
 
 ## What is the same for all
@@ -74,6 +74,10 @@ the others seconds. Results go to `data/<run name>/`, the run name ending in
 - **Duty cycle:** the gateways of the papers and of LoRaWAN keep to 1% per transmitter. EWS has
   its own rule, 100 s of bursts per channel before hopping. Class B ping periodicity 6 (two
   ping slots per beacon period) is what keeps that gateway under 1%.
+- **Class B unicast ping slots:** a LoRaWAN device in Class B also opens ping slots of its
+  own, which carry nothing during the update. It opens one per beacon period here
+  (`--class-b-unicast-slots`), the fewest LoRaWAN allows. With the 16 that are the simulator's
+  default, a Class B update costs 14.5 J instead of 7.74 J.
 - **Schedule:** EWS updates one sensor per hour, so its fleet time is the number of sensors in
   hours by design. For an EWS sensor the update starts with the ping that moves its ping slot,
   half an hour before the transfer; the other protocols start for every device at once.
@@ -85,9 +89,9 @@ the others seconds. Results go to `data/<run name>/`, the run name ending in
   multicast frames carrying TS004 fragments, the group and the schedule set up with unicast
   commands, an acknowledgement as an uplink, and a device that opens a receive window per
   frame, so its energy is that of its radio like for every other protocol. The fragments have
-  to fit a frame of the last spreading factor of the ladder: 48 B for the paper's ladder up
-  to SF12, 219 B for `_sf7_8`, which stops at SF8. `_class_c` has the devices listen
-  continuously during the session instead. The gateway gives up after
+  to fit a frame of the last spreading factor of the ladder. The ladder here stops at SF8,
+  which leaves 219 B per fragment; the paper's ladder up to SF12 leaves 48 B, and is commented
+  out in `main.py` together with its Class C variant. The gateway gives up after
   `--sequential-max-hours` (24 by default), which also bounds how long these runs take.
 - **LoRaWAN uplinks:** a device uplinks once per hour (`--uplink-interval`), which paces the
   setup phases: most of the LoRaWAN fleet time is waiting for those uplinks. That goes for
@@ -109,51 +113,48 @@ the devices' own, so its numbers do not compare with the others.
 
 ## Reference result
 
-10 nodes within 400 m, 100 kB image:
+50 nodes within 200 m, 100 kB image, path loss exponent 3.5 and 4 dB of shadowing:
 
-| Protocol | Energy per device | Receiver on | Fleet updated after |
-|---|---|---|---|
-| EWS, 12 fragments per burst | 6.44 J | 175 s | 9.6 h |
-| Sequential SF on LoRaWAN, SF7-8 | 6.77 J | 172 s | 13.6 h |
-| EWS, 2 fragments per burst | 7.32 J | 170 s | 9.6 h |
-| Sequential SF on LoRaWAN, SF7-12 | 11.1 J | 257 s | 15.8 h |
-| LoRaWAN FUOTA, Class B | 14.5 J | 307 s | 17.0 h |
-| LoRaWAN FUOTA, Class C | 596 J | 4.7 h | 13.6 h |
-| Broadcast only | 633 J | 5.0 h | 5.1 h |
-| Broadcast + unicast | 644 J | 5.1 h | 5.2 h |
-| Sequential SF on LoRaWAN, SF7-12, Class C | 876 J | 6.9 h | 15.8 h |
+```bash
+pipenv run python papers/fuota-comparison/main.py --nodes 50 --radius 200 --exponent 3.5 --shadowing 4
+```
+
+Every protocol updates all 50 devices.
+
+| Protocol | Energy per device | Worst device | Receiver on | Fleet updated after |
+|---|---|---|---|---|
+| EWS, 12 fragments per burst | 6.52 J | 6.89 J | 177 s | 50.6 h |
+| Sequential SF on LoRaWAN, SF7-8 | 6.83 J | 7.09 J | 173 s | 13.9 h |
+| LoRaWAN FUOTA, Class B | 8.04 J | 9.49 J | 196 s | 17.6 h |
+| LoRaWAN FUOTA, Class C | 601 J | 624 J | 4.7 h | 13.9 h |
+| Broadcast only | 792 J | 954 J | 6.2 h | 7.5 h |
+| Broadcast + unicast | 868 J | 1130 J | 6.8 h | 8.9 h |
 
 - Opening the radio for every receive window is what separates the duty cycled protocols: an
-  EWS sensor opens it 4 times for an update, the sequential SF scheme 487 times with the
-  ladder up to SF8 (0.37 J) and 2120 times up to SF12 (1.6 J), LoRaWAN Class B 4340 times
-  (3.3 J).
-- The sequential SF scheme on LoRaWAN costs 6.8 J or 11.1 J depending on whether the ladder
-  stops at SF8 or goes up to SF12 as in the paper: the ladder's last spreading factor sets the
-  fragment size, and with 48 B fragments the image takes 2086 frames of 64 B instead of 458
-  of 235 B.
+  EWS sensor opens it 4 times for an update, the sequential SF scheme 491 times
+  (0.37 J), LoRaWAN Class B 950 times (0.72 J).
 - For the LoRaWAN protocols the update starts with a device's first uplink, which brings it
   the first setup command, and the 13 to 17 hours until it holds the image are mostly the
   setup waiting for further uplinks. Those uplinks and the sleep in between are inside the
   measurement: about 0.5 s of transmitting and 0.15 to 0.3 J of sleep per device.
-- Nothing is lost on the channel, yet the two broadcast methods differ: a node that sends its
-  hourly uplink while a fragment is on the air misses that fragment (11 fragments in the one
-  run, 1 in the other), which then has to be repaired.
+- EWS updates one sensor per hour, so 50 sensors take a little over 50 hours.
+- The shadowing costs a frame now and then even at 200 m, which shows as the spread between
+  the mean and the worst device.
 
 The same deployment with `--loss 0.05`:
 
 | Protocol | Energy per device | Worst device | Receiver on | Fleet updated after |
 |---|---|---|---|---|
-| EWS, 12 fragments per burst | 7.13 J | 7.90 J | 193 s | 12.6 h |
-| Sequential SF on LoRaWAN, SF7-8 | 7.19 J | 7.36 J | 182 s | 15.9 h |
-| EWS, 2 fragments per burst | 9.16 J | 9.73 J | 217 s | 13.6 h |
-| Sequential SF on LoRaWAN, SF7-12 | 11.7 J | 11.8 J | 271 s | 18.2 h |
-| LoRaWAN FUOTA, Class B | 19.8 J | 20.3 J | 440 s | 19.5 h |
-| LoRaWAN FUOTA, Class C | 631 J | 639 J | 5.0 h | 15.8 h |
-| Broadcast only | 792 J | 910 J | 6.2 h | 7.2 h |
-| Broadcast + unicast | 839 J | 1020 J | 6.6 h | 8.0 h |
-| Sequential SF on LoRaWAN, SF7-12, Class C | 925 J | 935 J | 7.3 h | 18.2 h |
+| Sequential SF on LoRaWAN, SF7-8 | 7.28 J | 7.64 J | 184 s | 17.1 h |
+| EWS, 12 fragments per burst | 7.43 J | 16.3 J | 201 s | 62.6 h |
+| LoRaWAN FUOTA, Class B | 9.88 J | 11.4 J | 245 s | 20.9 h |
+| LoRaWAN FUOTA, Class C | 635 J | 660 J | 5.0 h | 17.0 h |
+| Broadcast only | 1200 J | 1490 J | 9.4 h | 11.7 h |
+| Broadcast + unicast | 1860 J | 3020 J | 14.6 h | 23.8 h (49 of 50 updated) |
 
 - The sequential SF scheme hardly notices: its tenth of spare fragments at SF7 covers a loss
-  of 5%, so no device needs the second spreading factor.
+  of 5%.
 - The energy of an EWS update includes the transfers that failed before the one that
   completed.
+- Broadcast + unicast leaves one device without the image; it is charged until the end of the
+  run.

@@ -15,6 +15,7 @@ spent.
 | `recipient.py` | `LadderDevice`, a `LoRaWanDevice` that can run a session over the ladder, and the device stack that acknowledges the image right away. |
 | `scenario.py` | The parameters: scheme, firmware, devices, the paper's channel model. |
 | `main.py` | One session → `data/*_nodes.csv` and `data/*_summary.csv`. |
+| `timeline.py` | Zoomable view of the uplinks and downlinks of the gateway and the first devices, from the `*_frames.csv` that `main.py --frame-log` writes. |
 
 ## Running
 

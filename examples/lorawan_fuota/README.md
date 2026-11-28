@@ -107,6 +107,7 @@ the fleet.
 | `--loss F` | 0.0 | Seeded per-device fragment loss probability, applied to every device (see below). |
 | `--repair-rounds N` | 2 | Maximum TS004 repair rounds. |
 | `--class-b` | off | Run a TS005 Class B ping-slot session instead of Class C. |
+| `--class-b-unicast-slots N` | 16 | Unicast ping slots a device opens per beacon period while in Class B (a power of two, 1 to 128). |
 | `--radius M` | 600 | Placement radius in metres. |
 | `--seed N` | 1 | Seed for placement, firmware and the loss model. |
 | `--sim-length S` | *derived* | Simulation length; derived from the planned campaign when omitted. |
@@ -252,9 +253,10 @@ is 256 s for a 198 s broadcast.
   to a whole beacon period and `TimeOut` counts beacon periods, not seconds. A Class B device
   spends its time waiting for beacons and ping slots, which makes the RX1 window after an
   uplink a far less reliable place to deliver a unicast command — so the devices do the whole
-  TS005/TS004 handshake in Class A, switch to Class B one and a half beacon periods before
-  `SessionTime` (enough to guarantee beacon lock) and drop back to Class A once the window has
-  closed. While it tracks beacons the gateway keeps the beacon guard (3 s before) and the
+  TS005/TS004 handshake in Class A, switch to Class B at the `SessionTime` they accepted and
+  drop back to Class A once the window has closed. `SessionTime` is the start of a beacon
+  period, so a device knows from it when the beacons come and tracks them from the first one
+  on, without a search. While it tracks beacons the gateway keeps the beacon guard (3 s before) and the
   reserved slot (2.12 s after) clear of unicast replies: an RX1 reply that would overlap them
   is skipped and retried on the next uplink, as a packet forwarder does. Class B multicast frames go out through the gateway's ping-slot scheduler, which
   keeps no `multicast_log`, so `FuotaCampaignResult.multicast_frames` stays 0 there and

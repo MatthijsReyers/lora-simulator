@@ -50,6 +50,7 @@ class Variant:
     arguments: list[str]
     nodes_csv: str  # glob pattern inside the variant's output directory
     completed_column: str  # seconds from the start of the campaign to the device's update
+    exit_codes: tuple[int, ...] = (0,)  # with which the run counts as a result
 
 
 def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]:
@@ -94,6 +95,8 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
                 "--setup-attempts", str(args.lorawan_setup_attempts),
             ] + loss + extra,
             "nodes.csv", "completed_at_s",
+            # The example exits with 1 when its campaign did not complete, which is a result.
+            exit_codes=(0, 1),
         )
 
     def malumbres(name: str, label: str, method: str) -> Variant:
@@ -142,10 +145,13 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
         ], "*_nodes.csv", "completed_at")
 
     return [
-        ews("ews_burst2", "EWS, 2 fragments per burst", None),
+        # The firmware's own burst of 2 fragments (as many as fit in 1 s) is left out: only the
+        # burst of 12 is compared.
+        # ews("ews_burst2", "EWS, 2 fragments per burst", None),
         ews("ews_burst12", "EWS, 12 fragments per burst", 12),
         lorawan("lorawan_class_b", "LoRaWAN FUOTA, Class B", [
             "--class-b", "--class-b-periodicity", str(args.class_b_periodicity),
+            "--class-b-unicast-slots", str(args.class_b_unicast_slots),
         ]),
         lorawan("lorawan_class_c", "LoRaWAN FUOTA, Class C", []),
         # The scheme on bare radios, as the paper models it: no protocol around the frames, a
@@ -154,10 +160,12 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
         # sequential("sequential_sf", "Sequential SF multicast (Borkotoky)", []),
         # sequential("sequential_sf_always_on", "Sequential SF, receiver always on",
         #            ["--listen-always"]),
-        sequential_lorawan("sequential_sf_lorawan", "Sequential SF on LoRaWAN, SF7-12", 12, []),
+        # The paper's ladder up to SF12 limits a fragment to 48 B; only the ladder that stops at
+        # SF8 is compared.
+        # sequential_lorawan("sequential_sf_lorawan", "Sequential SF on LoRaWAN, SF7-12", 12, []),
         sequential_lorawan("sequential_sf_lorawan_sf7_8", "Sequential SF on LoRaWAN, SF7-8", 8, []),
-        sequential_lorawan("sequential_sf_lorawan_class_c", "Sequential SF on LoRaWAN, SF7-12, Class C",
-                           12, ["--listen", "continuous"]),
+        # sequential_lorawan("sequential_sf_lorawan_class_c", "Sequential SF on LoRaWAN, SF7-12, Class C",
+        #                    12, ["--listen", "continuous"]),
         malumbres("broadcast_unicast", "Broadcast + unicast (Malumbres)", "broadcast_unicast"),
         malumbres("broadcast_only", "Broadcast only (Malumbres)", "broadcast_only"),
     ]
@@ -166,15 +174,21 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
 def run(variant: Variant, out: Path) -> pd.DataFrame:
     directory = out / variant.name
     directory.mkdir(parents=True, exist_ok=True)
+    # Whatever an earlier run left behind must not pass for the result of this one.
+    for stale in directory.glob(variant.nodes_csv):
+        stale.unlink()
     started = time.time()
     with open(directory / "output.log", "w") as log:
         process = subprocess.run(
             [sys.executable, variant.script] + variant.arguments, cwd=ROOT,
             stdout=log, stderr=subprocess.STDOUT,
         )
+    log_file = directory / "output.log"
+    if process.returncode not in variant.exit_codes:
+        raise RuntimeError(f"{variant.name} failed with exit code {process.returncode}, see {log_file}")
     files = sorted(directory.glob(variant.nodes_csv))
-    # The LoRaWAN example exits with 1 when its campaign did not complete, which is a result.
-    assert files, f"{variant.name} left no results (exit code {process.returncode}), see {directory}"
+    if len(files) != 1:
+        raise RuntimeError(f"{variant.name} left {len(files)} result files instead of one, see {log_file}")
     nodes = pd.read_csv(files[0])
     columns = [column for column in nodes.columns if column.startswith("cmp_")]
     result = nodes[["distance"] + columns].copy()
@@ -246,13 +260,19 @@ def plot(summary: pd.DataFrame, path: Path, subtitle: str) -> None:
         markeredgecolor=SURFACE, markeredgewidth=1.5,
     )
     for row in summary.itertuples():
+        if row.updated == 0:
+            duration.annotate("no device updated", (0, row.Index), xytext=(9, 0),
+                              textcoords="offset points", va="center", fontsize=9, color=INK)
+            continue
         duration.annotate(
             f"{row.fleet_time_h:.1f} h" + ("" if row.updated == row.devices
                                            else f" ({row.updated}/{row.devices} updated)"),
             (row.fleet_time_h, row.Index), xytext=(9, 0), textcoords="offset points",
             va="center", fontsize=9, color=INK,
         )
-    duration.set_xlim(0, summary["fleet_time_h"].max() * 1.3)
+    # A protocol that updated no device has no fleet time, and when none did there is no axis.
+    longest = summary["fleet_time_h"].max()
+    duration.set_xlim(0, longest * 1.3 if longest > 0 else 1.0)
     duration.set_xlabel("time until the last device is updated (h)", color=MUTED, fontsize=9)
 
     for ax in (energy, duration):
@@ -285,6 +305,9 @@ def main() -> None:
                              "pace its setup, of a node of Malumbres and of the pings of an EWS sensor")
     parser.add_argument("--class-b-periodicity", type=int, default=6,
                         help="LoRaWAN Class B ping periodicity; 6 keeps the gateway under 1%%")
+    parser.add_argument("--class-b-unicast-slots", type=int, default=1,
+                        help="unicast ping slots a LoRaWAN Class B device opens per beacon period "
+                             "next to those of the multicast session; 1 is the fewest LoRaWAN allows")
     parser.add_argument("--lorawan-setup-attempts", type=int, default=3,
                         help="how often a LoRaWAN setup command can be tried on a device; every "
                              "attempt adds two uplink intervals to the campaign")
@@ -316,6 +339,15 @@ def main() -> None:
         name += f"_ewstx{args.ews_tx_power}"
     if args.loss:
         name += f"_loss{args.loss:g}"
+    # Every other option that changes a result, when it is not at its default: two runs that
+    # differ in one of them must not share a directory, or `--only` would mix their results.
+    for (option, tag) in [
+        ("duty_cycle", "dc"), ("uplink_interval", "ul"), ("class_b_periodicity", "bper"),
+        ("class_b_unicast_slots", "bslots"), ("lorawan_setup_attempts", "setup"),
+        ("sequential_max_hours", "seqh"),
+    ]:
+        if getattr(args, option) != parser.get_default(option):
+            name += f"_{tag}{getattr(args, option):g}"
     out = HERE / "data" / name
     out.mkdir(parents=True, exist_ok=True)
     layout = out / "layout.csv"
@@ -329,8 +361,9 @@ def main() -> None:
     if args.only and (out / "comparison_nodes.csv").exists():
         # A rerun of some protocols keeps the earlier results of the others.
         earlier = pd.read_csv(out / "comparison_nodes.csv")
-        kept = earlier[~earlier["protocol"].isin(nodes["protocol"])]
         order = [variant.name for variant in variants(args, layout, out)]
+        # Results of protocols that are no longer part of the comparison are dropped.
+        kept = earlier[earlier["protocol"].isin(order) & ~earlier["protocol"].isin(nodes["protocol"])]
         nodes = pd.concat([kept, nodes], ignore_index=True)
         nodes = nodes.sort_values("protocol", key=lambda names: names.map(order.index), kind="stable")
     nodes.to_csv(out / "comparison_nodes.csv", index=False, float_format="%.6g")

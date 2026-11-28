@@ -43,7 +43,7 @@ from simulator.lorawan.fuota.frag_transport import (
 )
 from simulator.lorawan.gateway import LoRaWanGateway
 from simulator.lorawan.network_server import NetworkServer
-from simulator.lorawan.region import BEACON_INTERVAL, EU868_DATA_RATES
+from simulator.lorawan.region import BEACON_INTERVAL, CLASS_B_DEFAULT_PING_NB, EU868_DATA_RATES
 from simulator.layout import read_layout
 from simulator.lora.radio_usage import update_cost
 from simulator.path_loss.log_distance_path_loss import log_distance_path_loss
@@ -165,6 +165,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--class-b-periodicity", type=int, default=CLASS_B_PERIODICITY,
         help="Class B ping periodicity, 0-7: 2**(7 - periodicity) ping slots per beacon period",
+    )
+    parser.add_argument(
+        "--class-b-unicast-slots", type=int, default=CLASS_B_DEFAULT_PING_NB,
+        help="unicast ping slots a device opens per beacon period while it is in Class B, "
+             "a power of two from 1 to 128; they carry nothing during the update",
     )
     parser.add_argument("--radius", type=float, default=600.0, help="placement radius in m")
     parser.add_argument(
@@ -331,41 +336,6 @@ def build_config(args: argparse.Namespace) -> FuotaCampaignConfig:
     )
 
 
-def estimate_class_b_window(
-    args: argparse.Namespace, config: FuotaCampaignConfig
-) -> tuple[float, float]:
-    """When the devices should hold Class B, for a Class B campaign.
-
-    ``FuotaDeviceStack`` takes fixed times, so the example has to predict ``SessionTime``:
-    the campaign queues ``McClassBSessionReq`` once the multicast group setup is behind it
-    (TR002 order: the fragmentation session is set up *after* the rendezvous, inside the
-    lead time) — roughly two uplink intervals, one round trip — and TS005 §4.6 then rounds
-    ``now + session_lead_time`` up to a whole beacon period.
-
-    The devices must *not* already be in Class B while that request is being delivered: a
-    Class B device spends its time waiting for beacons and ping slots, which makes the RX1
-    window after an uplink a far less reliable place to put a unicast command. They switch
-    one and a half beacon periods before ``SessionTime`` instead, which still guarantees a
-    beacon — and therefore ping-slot lock — before the session opens, and drop back to
-    Class A once the window has closed so the status round runs over plain RX1 again.
-    """
-    plan = plan_broadcast(args)
-    setup_done = 2.0 * args.uplink_interval + 2.0
-    session_time = (
-        math.ceil((setup_done + config.session_lead_time) / BEACON_INTERVAL)
-        * BEACON_INTERVAL
-    )
-    # TimeOut counts beacon periods: 128 * 2**k, the smallest that covers the broadcast.
-    window = float(BEACON_INTERVAL)
-    while window < plan["broadcast"]:
-        window *= 2
-    start = session_time - 1.5 * BEACON_INTERVAL
-    # The group setup may take its whole timeout when a device does not answer, and
-    # SessionTime moves back with it.
-    slack = max(2.0, (args.setup_attempts or 0) + 1.0)
-    return start, session_time + window + slack * args.uplink_interval
-
-
 def build_scenario(args: argparse.Namespace):
     """Network server, gateway, campaign and N device stacks, started but not yet run."""
     rng = random.Random(args.seed)
@@ -416,10 +386,6 @@ def build_scenario(args: argparse.Namespace):
         else estimate_sim_length(args, config)
     )
 
-    class_b_from, class_b_until = (
-        estimate_class_b_window(args, config) if args.class_b else (None, None)
-    )
-
     if args.layout_file:
         positions = read_layout(args.layout_file)
     else:
@@ -431,6 +397,7 @@ def build_scenario(args: argparse.Namespace):
                 dev_addr=addr, nwk_s_key=NWK_S_KEY, app_s_key=APP_S_KEY
             ),
             data_rate=args.data_rate,
+            ping_nb=args.class_b_unicast_slots,
         )
         device.radio.position = positions[index]
         device.radio.logger.setLevel(logging.WARNING)
@@ -446,8 +413,10 @@ def build_scenario(args: argparse.Namespace):
             # own slot and keeps the campaign at one round trip per phase.
             first_uplink=1.0 + index * (args.uplink_interval / max(args.devices, 1)),
             stop_after=sim_length - 8.0,
-            class_b_from=class_b_from,
-            class_b_until=class_b_until,
+            # No Class B window of the example's own: a device enters Class B at the
+            # SessionTime it accepted and leaves it when that session ends
+            # (`LoRaWanDevice._run_session`). When the session starts is only known once the
+            # setup is through, which takes longer when frames get lost.
             rng=random.Random(1000 + index),
             fragmentation_factory=(
                 lossy_factory(args.loss, args.seed * 100 + index)

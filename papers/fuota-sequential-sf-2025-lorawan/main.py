@@ -25,7 +25,8 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import pandas as pd
 
 from simulator.environment import simulation_env as sim
-from simulator.lora.phy_layer import sensitivity_from_sf7
+from simulator.lora.enums.radio_state import RadioState
+from simulator.lora.phy_layer import LoraPhyLayer, sensitivity_from_sf7
 from simulator.lora.radio_usage import update_cost
 from simulator.lorawan.device import DeviceSession
 from simulator.lorawan.gateway import LoRaWanGateway
@@ -73,6 +74,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).parent / "data")
     parser.add_argument("--tag", default="", help="extra text for the run name")
+    parser.add_argument("--frame-log", action="store_true", help="also write every frame and receive window to *_frames.csv, for timeline.py")
     parser.add_argument("--log-level", default="WARNING")
     return parser.parse_args(argv)
 
@@ -148,6 +150,55 @@ def run_name(scenario: Scenario, campaign: SequentialSfCampaign, args: argparse.
     return name + (f"_{args.tag}" if args.tag else "")
 
 
+FRAME_NAMES = {190: "ladder", 200: "multicast setup", 201: "fragmentation", 202: "clock sync"}
+
+
+def describe_frame(payload: bytes, nodes: dict[int, int]) -> tuple[str, str, str]:
+    """ (direction, addressee or sender, name) of a LoRaWAN data frame, from its header. """
+    direction = "up" if (payload[0] >> 5) in (2, 4) else "down"
+    address = int.from_bytes(payload[1:5], "little")
+    port_at = 8 + (payload[5] & 0x0F)
+    port = payload[port_at] if len(payload) > port_at + 4 else None
+    if address == MC_ADDR:
+        return (direction, "all", "fragment")
+    name = "no payload" if port is None else FRAME_NAMES.get(port, "data" if direction == "up" else f"port {port}")
+    return (direction, str(nodes.get(address, f"0x{address:08X}")), name)
+
+
+def frame_log(phy: LoraPhyLayer, gateway: LoRaWanGateway, recipients: list[Recipient], addrs: list[int]) -> pd.DataFrame:
+    """
+        What was on the air and who heard it, one row per event: `tx` for every frame at its
+        sender, `rx` at every radio that received it whole, and `rx_window` for every stretch a
+        device had its receiver on (the gateway listens whenever it does not transmit).
+    """
+    devices = {gateway.radio._radio_id: "gateway"}
+    devices.update({r.device.radio._radio_id: str(r.node) for r in recipients})
+    nodes = {addr: node for (node, addr) in enumerate(addrs)}
+    sent = phy.packets_log
+    assert sent is not None
+    frames = {}
+    rows = []
+    for frame in sent.itertuples():
+        (direction, peer, name) = describe_frame(frame.payload, nodes)
+        frames[frame.id] = common = {
+            "time_s": frame.start_time, "end_s": frame.start_time + frame.airtime,
+            "sf": int(frame.spreading_factor), "bytes": len(frame.payload),
+            "direction": direction, "peer": peer, "frame": name,
+        }
+        rows.append({"device": devices[frame.radio_id], "event": "tx", **common})
+    for radio in [gateway.radio] + [r.device.radio for r in recipients]:
+        heard = radio.packets_log
+        flags = ["collision", "missed_start", "missed_end", "interrupted", "demodulate_failure"]
+        whole = heard[~heard[flags].any(axis=1)].drop_duplicates("id")  # one row per chain
+        rows += [{"device": devices[radio._radio_id], "event": "rx", **frames[i]} for i in whole["id"]]
+    for recipient in recipients:
+        log = recipient.device.radio.state_log
+        for ((since, state), (until, _)) in zip(log, log[1:]):
+            if state == RadioState.RX:
+                rows.append({"device": str(recipient.node), "event": "rx_window", "time_s": since, "end_s": until})
+    return pd.DataFrame(rows).sort_values("time_s")
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     logging.basicConfig(level=args.log_level, format="%(levelname)s %(name)s: %(message)s", force=True)
@@ -157,7 +208,7 @@ def main(argv: list[str] | None = None) -> None:
     rng = random.Random(scenario.seed)
     random.seed(scenario.seed)  # the channel model (fading) draws from the global generator
 
-    scenario.setup_phy(frame_loss=args.frame_loss)
+    phy = scenario.setup_phy(frame_loss=args.frame_loss)
     positions = read_layout(args.layout_file) if args.layout_file else scenario.node_positions(rng)
     scenario.nodes = len(positions)
     image = bytes(rng.randrange(256) for _ in range(scenario.firmware_size))
@@ -274,6 +325,10 @@ def main(argv: list[str] | None = None) -> None:
     nodes.to_csv(args.output_dir / f"{name}_nodes.csv", index=False)
     if not args.layout_file:
         write_layout(args.output_dir / f"layout_n{scenario.nodes}_r{scenario.radius:.0f}_{scenario.layout}_s{scenario.seed}.csv", positions)
+    if args.frame_log:
+        frame_log(phy, gateway, recipients, addrs).to_csv(
+            args.output_dir / f"{name}_frames.csv", index=False, float_format="%.6f",
+        )
     summary: dict[str, object] = {"run": name}
     summary.update({k: v for (k, v) in asdict(scenario).items() if not isinstance(v, dict)})
     summary.update({

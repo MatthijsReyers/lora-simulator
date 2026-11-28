@@ -1198,6 +1198,17 @@ class LoRaWanDevice:
             previous_rx = (self.rx_data_rate, self.rx_frequency)
             session.running = True
             self.set_rx_config(session.data_rate, session.frequency)
+            if (
+                session.mode == OperatingMode.CLASS_B
+                and not self._class_b_running
+                and session.start_time % BEACON_INTERVAL == 0
+            ):
+                # TS005 §4.6: SessionTime of a Class B session is the start of a beacon
+                # period, so a device that was told when its session starts knows when the
+                # beacons come. It tracks them from the one at SessionTime on instead of
+                # searching for one with its receiver on, and a beacon it then misses costs
+                # it one beacon window, not a search of up to a whole beacon period.
+                self._beacon_time = int(session.start_time) - BEACON_INTERVAL
             await self.switch_mode(session.mode)
 
             logger.info(
