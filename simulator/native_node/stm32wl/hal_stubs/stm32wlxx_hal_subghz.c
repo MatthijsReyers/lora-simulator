@@ -37,8 +37,10 @@ SUBGHZ_HandleTypeDef *sim_stm32_hal_subghz_callbacks = NULL;
  * Buffer: HAL_SUBGHZ_WriteBuffer() and HAL_SUBGHZ_ReadBuffer() block the firmware for as long
  * as copying the bytes over the radio's SPI bus takes, see STM32Node.subghz_time_per_byte.
  *
- * Not modelled: FSK, CAD, RX duty cycle, RSSI/SNR readout, and the radio falling back to standby
- * after a reception (the simulated radio stays in receive mode until the next transmission).
+ * After a single (not continuous) reception, received or timed out, the simulated radio falls
+ * back to standby like after a transmission, and draws standby power until the next command.
+ *
+ * Not modelled: FSK, CAD, RX duty cycle and RSSI/SNR readout.
  */
 #include <string.h>
 #include "stm32wlxx.h"

@@ -727,9 +727,18 @@ class LoraRadio(ABC):
         metadata.arrival_time = sim.current_time()
         await self.__rx_queue.put((metadata.packet, metadata))
 
-        # Turn off the radio if it was not in continuous receive mode
+        self.fall_back_to_standby()
+
+
+    def fall_back_to_standby(self) -> None:
+        """
+            Ends a single (not continuous) reception the way an SX126x does after RxDone or
+            RxTimeout: the radio goes to standby straight away, without a start-up delay, and
+            draws standby power until it is told to do something else. Does nothing if the radio
+            is not receiving or receives continuously.
+        """
         if self.__radio_state == RadioState.RX and not self._rx_continuous:
-            self._set_state(RadioState.OFF)
+            self._set_state(RadioState.STANDBY)
 
 
     async def __deliver_after(self, delay: float, metadata: PacketMetadata):

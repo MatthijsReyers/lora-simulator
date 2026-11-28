@@ -262,6 +262,7 @@ class RadioNode(NativeNode):
                 except asyncio.TimeoutError:
                     end_t = sim.current_time() - start_t
                     self.logger.debug(f"sim_start_receive timed out after {end_t}s")
+                    self.radio.fall_back_to_standby()
                     self.lib.sim_rx_done_callback(0, RadioNodeError.TIMEOUT)
                 except SimulationFinishedException as e:
                     self.lib.sim_rx_done_callback(0, RadioNodeError.SIM_ENDED)
