@@ -13,3 +13,7 @@ thesis
 papers/fuota-unicast-broadcast-2024/data/
 
 papers/fuota-sequential-sf-2025/data/
+
+measurements/stm32_ping_pong
+
+papers/fuota-comparison/data
