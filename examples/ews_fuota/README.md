@@ -109,6 +109,13 @@ transmit 54 mW at 10 dBm, MCU 18 mW while awake, 5 µW asleep, 752 µJ per radio
   + one packet + margin), as it would have to; the real firmware has the 1 s burst built in.
 - A ping that does arrive while a transfer is running (a transfer that outlasts the hour) gets
   no ACK.
+- When a sensor does not hear `MP_START` it repeats its ping, but the gateway is waiting for the
+  accept by then and does not answer: the sensor uses up its attempts and the update is offered
+  again an hour later. Whether the real gateway repeats `MP_START` is not known. The gateway
+  counts this as a failed transfer; in `cycles.csv` it is a ping without an answer, not a failed
+  update.
+- Any frame ends a sensor's receive window, also one that is not for that sensor. During a
+  download such a window counts as an empty one.
 - `--downlink-loss` drops frames at the sensor and `--uplink-loss` at the gateway, as if they
   were never heard: a flat share of the frames, whatever their length or signal strength.
 - `--frame-loss` is the same kind of loss applied by the radio channel instead, to every frame
@@ -116,7 +123,6 @@ transmit 54 mW at 10 dBm, MCU 18 mW while awake, 5 µW asleep, 752 µJ per radio
   that all protocols lose frames in the same way.
 - Flash writes, image verification and the reboot cost nothing: the firmware does none of them
   yet.
-- The simulator does not apply low data rate optimisation, so SF11 and SF12 airtimes are short.
 
 ## Reference result
 
@@ -124,19 +130,19 @@ transmit 54 mW at 10 dBm, MCU 18 mW while awake, 5 µW asleep, 752 µJ per radio
 
 | Wake-up | Time awake | Energy |
 |---|---|---|
-| Ping, acknowledged | 0.124 s | 5.40 mJ |
-| Ping, slot moved (twice per update) | 0.178 s | 9.00 mJ |
-| Update | 186.1 s | 6.62 J |
+| Ping, acknowledged | 0.125 s | 5.43 mJ |
+| Ping, slot moved (twice per update) | 0.178 s | 9.03 mJ |
+| Update | 186.2 s | 6.63 J |
 
 Fragments per burst, same run otherwise:
 
 | Burst | Receive window | Time awake | Energy per update |
 |---|---|---|---|
-| 1 | 3.40 s | 200.7 s | 7.19 J |
-| 2 (default) | 3.40 s | 186.1 s | 6.62 J |
-| 4 | 4.06 s | 179.4 s | 6.36 J |
-| 8 | 5.74 s | 177.4 s | 6.28 J |
-| 16 | 9.09 s | 178.9 s | 6.32 J |
+| 1 | 3.40 s | 201.0 s | 7.20 J |
+| 2 (default) | 3.40 s | 186.2 s | 6.63 J |
+| 4 | 4.06 s | 179.5 s | 6.36 J |
+| 8 | 5.74 s | 177.5 s | 6.28 J |
+| 16 | 9.09 s | 179.0 s | 6.33 J |
 | 32 | 15.81 s | 184.8 s | 6.53 J |
 
 Larger bursts save answers and turnarounds, but the last window, which runs to its timeout,
