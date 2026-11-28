@@ -169,8 +169,12 @@ def main() -> None:
     print(f"{scenario.sensors} sensors, {scenario.hours:g} h, simulated in {wall:.1f} s")
     print(f"image: {scenario.image_bytes} B = {scenario.total_packets} fragments, "
           f"{scenario.packets_per_burst} per burst, FUOTA window {scenario.fuota_window:.3f} s")
+    # A transfer the sensor never heard the MP_START of is a ping without an answer to it.
+    started = int(cycles["outcome"].isin(["lost", "cancelled"]).sum())
     print(f"updated: {len(gateway.updated)}/{scenario.sensors}, "
-          f"failed transfers: {gateway.failed_transfers}")
+          f"failed transfers: {gateway.failed_transfers}"
+          + (f" ({gateway.failed_transfers - started} of them not started: MP_START not heard)"
+             if gateway.failed_transfers > started else ""))
     for (label, selection) in [
         ("ping, acknowledged", cycles["outcome"] == "ack"),
         ("ping, slot moved", cycles["outcome"] == "command"),

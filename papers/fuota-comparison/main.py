@@ -112,9 +112,9 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
     # The rateless code needs a few fragments more than the image has: one pass over the image
     # at the first spreading factor with a tenth to spare.
     fragment_size = 250
-    assert firmware % fragment_size == 0, "The sequential SF scheme needs whole 250 B fragments"
     per_sf = math.ceil(1.1 * firmware / fragment_size)
     def sequential(name: str, label: str, extra: list[str]) -> Variant:
+        assert firmware % fragment_size == 0, "The sequential SF scheme needs whole 250 B fragments"
         return Variant(name, label, "papers/fuota-sequential-sf-2025/main.py", [
             *sequential_arguments, "--output-dir", str(out / name), *loss, *extra,
         ], "*_nodes.csv", "cmp_time_s")
