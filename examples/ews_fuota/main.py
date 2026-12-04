@@ -42,6 +42,9 @@ def parse_args() -> tuple[Scenario, Path]:
                         help="seconds between the ping slots at the start of an interval")
     parser.add_argument("--fuota-offset", type=float, default=defaults.fuota_offset,
                         help="seconds from the start of an interval to the FUOTA moment")
+    parser.add_argument("--updates-per-interval", type=int, default=defaults.updates_per_interval,
+                        help="sensors the gateway updates per ping interval, each at a FUOTA "
+                             "moment of its own between --fuota-offset and the end of the interval")
     parser.add_argument("--burst-packets", type=int, default=None,
                         help="fragments per burst, default: as many as fit in 1 s")
     parser.add_argument("--sf", type=int, default=defaults.spreading_factor)
@@ -74,13 +77,15 @@ def parse_args() -> tuple[Scenario, Path]:
         sensitivity=args.sensitivity, sensor_tx_power=args.sensor_tx_power,
         sensors=len(positions) if positions else args.sensors, hours=args.hours, image_bytes=args.image_bytes,
         ping_interval=args.ping_interval, ping_slot=args.ping_slot,
-        fuota_offset=args.fuota_offset, burst_packets=args.burst_packets,
+        fuota_offset=args.fuota_offset, updates_per_interval=args.updates_per_interval, burst_packets=args.burst_packets,
         spreading_factor=args.sf, downlink_loss=args.downlink_loss,
         uplink_loss=args.uplink_loss, frame_loss=args.frame_loss, seed=args.seed,
     )
     name = f"n{scenario.sensors}_h{args.hours:g}_img{args.image_bytes}_sf{args.sf}_seed{args.seed}"
     if args.burst_packets:
         name += f"_burst{args.burst_packets}"
+    if args.updates_per_interval != 1:
+        name += f"_per{args.updates_per_interval}"
     if args.downlink_loss:
         name += f"_loss{args.downlink_loss:g}"
     if args.uplink_loss:
@@ -105,6 +110,26 @@ def radio_energy(sensor: Sensor, end: float) -> tuple[float, float, float, float
         float(duration[tx].sum()),
         float(duration[rx].sum()),
     )
+
+
+def busiest_hour(gateway: Gateway, scenario: Scenario) -> tuple[float, float]:
+    """
+        (frequency in MHz, seconds) of the pool channel the gateway transmitted on the most
+        within any one hour, counted from its radio log: the airtime of the frames themselves.
+    """
+    worst = (0.0, 0.0)
+    for frequency in scenario.channel_pool:
+        mhz = f"{frequency / 1e6:.1f}"
+        sent = [(start, float(row[6]) / 1000) for (start, row) in sorted(gateway.log.rows, key=lambda entry: entry[0])
+                if row[3] == "tx" and row[2] == mhz]
+        (first, total) = (0, 0.0)
+        for (start, airtime) in sent:
+            total += airtime
+            while sent[first][0] <= start - scenario.budget_window:
+                total -= sent[first][1]
+                first += 1
+            worst = max(worst, (total, float(mhz)))
+    return (worst[1], worst[0])
 
 
 def main() -> None:
@@ -175,6 +200,10 @@ def main() -> None:
           f"failed transfers: {gateway.failed_transfers}"
           + (f" ({gateway.failed_transfers - started} of them not started: MP_START not heard)"
              if gateway.failed_transfers > started else ""))
+    if gateway.deferred:
+        print(f"updates put off an interval for want of channel budget: {gateway.deferred}")
+    (busiest, seconds) = busiest_hour(gateway, scenario)
+    print(f"most gateway airtime on one pool channel within an hour: {seconds:.1f} s ({busiest:g} MHz)")
     for (label, selection) in [
         ("ping, acknowledged", cycles["outcome"] == "ack"),
         ("ping, slot moved", cycles["outcome"] == "command"),

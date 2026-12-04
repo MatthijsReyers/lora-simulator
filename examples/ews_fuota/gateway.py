@@ -1,8 +1,9 @@
 """
     The EWS gateway, reduced to what it puts on air: an ACK 60 ms after every ping and, once per
-    ping interval, a multi-packet download to one sensor that has not been updated yet. That
-    sensor's ping is first moved behind everyone's static slot with SET_PING_SCHEDULE, in the ACK
-    of its regular ping, and moved back in the ACK of its first ping after the update.
+    ping interval, a multi-packet download to one sensor that has not been updated yet (or to a
+    few of them, one after the other: `updates_per_interval`). That sensor's ping is first moved
+    behind everyone's static slot with SET_PING_SCHEDULE, in the ACK of its regular ping, and
+    moved back in the ACK of its first ping after the update.
 
     The gateway's own FUOTA sender was not available when this was written, so the burst logic
     follows the sensor firmware's model of it (libs/transport/src/download.rs).
@@ -29,8 +30,15 @@ class Gateway:
         self.pending = set(pending)
         self.updated: dict[int, float] = {}  # net ID -> time the transfer finished
         self.failed_transfers = 0
-        self.targets: dict[int, int | None] = {}  # ping interval -> net ID to update in it
-        self.offered: set[int] = set()  # ping intervals in which MP_START went out
+        # ping interval -> the net IDs to update in it, each with the index of its FUOTA moment
+        self.targets: dict[int, dict[int, int]] = {}
+        self.offered: set[tuple[int, int]] = set()  # (ping interval, net ID) that had its turn
+        self.deferred = 0  # turns that passed without MP_START, for want of channel budget
+        # The channel rotation: the pool channel in use and the burst time counted against it.
+        # With one update per interval every transfer starts it anew, as the firmware does.
+        self.pool_position = 0
+        self.dwell = 0.0
+        self.bursts: list[tuple[float, float]] = []  # (time, burst time) of every burst sent
         self.moved: set[int] = set()  # net IDs whose ping is in a late slot at the moment
         self.log = RadioLog("gateway")
         self.rng = random.Random(scenario.seed * 100_003)
@@ -67,17 +75,24 @@ class Gateway:
 
                 interval = int(uplink_end // scenario.ping_interval)
                 net_id = frame.net_id
-                target = net_id == self.target(interval) and interval not in self.offered
+                targets = self.target(interval)
+                target = net_id in targets and (interval, net_id) not in self.offered
+                if target and net_id in self.moved and not self.budget_allows():
+                    # No room left in this hour: back to the static slot, to be offered the
+                    # update again in the next interval.
+                    self.offered.add((interval, net_id))
+                    self.deferred += 1
+                    target = False
                 if target != (net_id in self.moved):
                     # Into a late slot for the update, or back to the static one after it.
-                    start = scenario.slot_start(net_id, late=target)
+                    start = scenario.slot_start(net_id, late=target, moment=targets.get(net_id, 0))
                     command = frames.set_ping_schedule(net_id, start, scenario.ping_interval)
                     await self.transmit(command, scenario.async_channel, reply_at)
                     if await self.answer(net_id) is not None:
                         self.moved.symmetric_difference_update({net_id})
                 elif target:
-                    self.offered.add(interval)
-                    start = frames.mp_start(frame.net_id, scenario.total_packets)
+                    self.offered.add((interval, net_id))
+                    start = frames.mp_start(frame.net_id, scenario.total_packets, self.start_channel())
                     await self.transmit(start, scenario.async_channel, reply_at)
                     if await self.transfer(frame.net_id):
                         self.pending.discard(frame.net_id)
@@ -91,14 +106,48 @@ class Gateway:
             return
 
 
-    def target(self, interval: int) -> int | None:
+    def target(self, interval: int) -> dict[int, int]:
         """
-            The sensor that gets the update in the given ping interval, decided the first time
-            it is asked for: the lowest net ID that still needs it.
+            The sensors that get the update in the given ping interval, decided the first time
+            it is asked for: the lowest net IDs that still need it, each with the index of the
+            FUOTA moment its ping is moved to.
         """
         if interval not in self.targets:
-            self.targets[interval] = min(self.pending) if self.pending else None
+            chosen = sorted(self.pending)[:self.scenario.updates_per_interval]
+            self.targets[interval] = {net_id: moment for (moment, net_id) in enumerate(chosen)}
         return self.targets[interval]
+
+
+    def start_channel(self) -> tuple[int, float] | None:
+        """
+            Where the next transfer begins in the channel pool, as MP_START tells the sensor.
+            With several updates per interval the rotation goes on where the last transfer left
+            it: starting every transfer on the first channel would put all of them there.
+        """
+        scenario = self.scenario
+        if scenario.updates_per_interval == 1:
+            (self.pool_position, self.dwell) = (0, 0.0)
+            return None
+        if self.dwell >= scenario.channel_dwell:
+            self.pool_position = (self.pool_position + 1) % len(scenario.channel_pool)
+            self.dwell = 0.0
+        # What the sensor counts on from is what the frame can carry.
+        self.dwell = round(self.dwell * frames.DWELL_UNITS) / frames.DWELL_UNITS
+        return (self.pool_position, self.dwell)
+
+
+    def budget_allows(self) -> bool:
+        """
+            Whether one more transfer fits in what the pool channels allow per hour:
+            `channel_dwell` on each. The channels are used in turn, so as long as the bursts of
+            any one hour stay within that total, no channel gets more than its share. The hour
+            looked at is the one that ends when this transfer would.
+        """
+        scenario = self.scenario
+        need = scenario.transfer_dwell
+        since = sim.current_time() + need - scenario.budget_window
+        used = sum(burst for (time, burst) in self.bursts if time > since)
+        return used == 0 or used + need <= len(scenario.channel_pool) * scenario.channel_dwell
 
 
     async def transfer(self, net_id: int) -> bool:
@@ -112,13 +161,12 @@ class Gateway:
         unacked = list(range(scenario.total_packets))
         next_burst = accept + scenario.gateway_turnaround
         highest_sent = -1
-        position = 0
-        dwell = 0.0
+        position = self.pool_position
 
         while unacked:
-            if dwell >= scenario.channel_dwell:
-                dwell = 0.0
-                position = (position + 1) % len(pool)
+            if self.dwell >= scenario.channel_dwell:
+                self.dwell = 0.0
+                position = self.pool_position = (position + 1) % len(pool)
 
             burst = unacked[:scenario.packets_per_burst]
             for (index, packet_id) in enumerate(burst):
@@ -128,7 +176,8 @@ class Gateway:
                 )
                 await self.transmit(fragment, pool[position], next_burst)
                 next_burst = sim.current_time() + scenario.packet_gap
-            dwell += scenario.burst_time(len(burst))
+            self.dwell += scenario.burst_time(len(burst))
+            self.bursts.append((sim.current_time(), scenario.burst_time(len(burst))))
             highest_sent = max(highest_sent, burst[-1])
 
             # Without an answer, ask for one instead of repeating the burst.

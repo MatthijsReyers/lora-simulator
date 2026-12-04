@@ -13,19 +13,34 @@ pipenv run python papers/fuota-comparison/main.py --nodes 10 --radius 400 --firm
 ```
 
 Other options: `--exponent`, `--shadowing`, `--sensitivity`, `--loss`, `--duty-cycle`,
-`--uplink-interval`, `--class-b-periodicity`, `--class-b-unicast-slots`, `--seed`, `--only <protocol names>` (reruns those
+`--uplink-interval`, `--class-b-periodicity`, `--class-b-unicast-slots`, `--seeds`, `--only <protocol names>` (reruns those
 and keeps the earlier results of the others), `--jobs`. The two LoRaWAN runs take about three minutes
 each, the sequential SF scheme on LoRaWAN about two,
-the others seconds. Results go to `data/<run name>/`, the run name ending in
-`_loss<share>` when there is loss (and likewise for the exponent, shadowing and sensitivity):
+the others seconds.
+
+One seed is one campaign: a deployment of its own, and the seed of every protocol's own random
+choices. `--seeds 1-100` runs a hundred of them (numbers and ranges, `--seeds 1 2 5-8`), all
+protocols of all campaigns side by side over `--jobs` processes. Results go to
+`data/<scenario>/`, the scenario name ending in `_loss<share>` when there is loss (and likewise
+for the exponent, shadowing and sensitivity):
 
 | File | Contents |
 |---|---|
-| `layout.csv` | the node positions handed to every protocol |
-| `comparison_nodes.csv` | one row per protocol and device: time and energy per radio state |
-| `comparison_summary.csv` | one row per protocol |
+| `seed<n>/layout.csv` | the node positions handed to every protocol in that campaign |
+| `seed<n>/comparison_nodes.csv` | one row per protocol and device: time and energy per radio state |
+| `seed<n>/comparison_summary.csv` | one row per protocol, for that campaign |
+| `seed<n>/<protocol>/` | that protocol's own output and `output.log` |
+| `comparison_campaigns.csv` | one row per campaign and protocol |
+| `comparison_summary.csv` | one row per protocol, over all campaigns |
 | `comparison.png` | energy per device and fleet update time per protocol |
-| `<protocol>/` | that protocol's own output and `output.log` |
+
+The three files of the scenario are worked out from every `seed<n>/` found in it, not only
+those of the last run, so campaigns can be added later (`--seeds 2-100` after `--seeds 1`). A
+campaign is one sample: the mean of a protocol is the mean of its campaign means, and the
+confidence intervals (`energy_ci_j`, `fleet_time_ci_h`: half the width of the 95% interval,
+Student's t) are those of that mean, empty with one campaign. `energy_min_j` and
+`energy_worst_j` are the best and worst device of all campaigns. A campaign of which a protocol
+fails is reported and left out.
 
 ## Protocols
 
@@ -78,9 +93,12 @@ the others seconds. Results go to `data/<run name>/`, the run name ending in
   own, which carry nothing during the update. It opens one per beacon period here
   (`--class-b-unicast-slots`), the fewest LoRaWAN allows. With the 16 that are the simulator's
   default, a Class B update costs 14.5 J instead of 7.74 J.
-- **Schedule:** EWS updates one sensor per hour, so its fleet time is the number of sensors in
-  hours by design. For an EWS sensor the update starts with the ping that moves its ping slot,
-  half an hour before the transfer; the other protocols start for every device at once.
+- **Schedule:** EWS updates four sensors per hour (`--ews-updates-per-hour`), one after the
+  other, so its fleet time is a quarter of the number of sensors in hours by design. Four
+  transfers of 100 kB are what its duty cycle rule has room for: 668 s of the 700 s per hour
+  (see `examples/ews_fuota`). For an EWS sensor the update starts with the ping that moves its
+  ping slot, half an hour to almost an hour before the transfer; the other protocols start for
+  every device at once.
 - **Fragment size:** each protocol keeps its own frame format: 250 B of firmware per frame for
   EWS, 189 B for Malumbres, the largest that fits a DR5 frame for LoRaWAN FUOTA (219 B).
 - **Receivers:** the nodes of Malumbres listen without pause, as that paper assumes, which is
@@ -104,7 +122,8 @@ the devices' own, so its numbers do not compare with the others.
 
 ## Gaps
 
-- One seed: a result says nothing about the spread between deployments or loss patterns.
+- The reference result below is one seed (`--seeds` runs more): it says nothing about the
+  spread between deployments or loss patterns.
 - Frame loss is independent per frame and the same at every distance: no bursts of loss, no
   nodes with a worse link than others.
 - What a lost frame costs a receiver follows from each protocol's own energy accounting. The
@@ -123,8 +142,8 @@ Every protocol updates all 50 devices.
 
 | Protocol | Energy per device | Worst device | Receiver on | Fleet updated after |
 |---|---|---|---|---|
-| EWS, 12 fragments per burst | 6.52 J | 6.89 J | 177 s | 50.6 h |
-| Sequential SF on LoRaWAN, SF7-8 | 6.83 J | 7.09 J | 173 s | 13.9 h |
+| EWS, 12 fragments per burst | 6.55 J | 7.90 J | 178 s | 14.0 h |
+| Sequential SF on LoRaWAN, SF7-8 | 6.84 J | 7.11 J | 174 s | 13.9 h |
 | LoRaWAN FUOTA, Class B | 8.04 J | 9.49 J | 196 s | 17.6 h |
 | LoRaWAN FUOTA, Class C | 601 J | 624 J | 4.7 h | 13.9 h |
 | Broadcast only | 792 J | 954 J | 6.2 h | 7.5 h |
@@ -137,11 +156,15 @@ Every protocol updates all 50 devices.
   the first setup command, and the 13 to 17 hours until it holds the image are mostly the
   setup waiting for further uplinks. Those uplinks and the sleep in between are inside the
   measurement: about 0.5 s of transmitting and 0.15 to 0.3 J of sleep per device.
-- EWS updates one sensor per hour, so 50 sensors take a little over 50 hours.
+- EWS updates four sensors per hour, so 50 sensors take 13 hours and the half hour to the
+  first transfer. Two transfers failed on a lost acknowledgement and were done again an hour
+  later, which is the 7.90 J of the worst device. The gateway's busiest pool channel carried
+  100.3 s of frames within an hour.
 - The shadowing costs a frame now and then even at 200 m, which shows as the spread between
   the mean and the worst device.
 
-The same deployment with `--loss 0.05`:
+The same deployment with `--loss 0.05`, from a run of 28 November 2026 whose data is no longer
+kept (the table above is of 3 December), with EWS still at one sensor per hour:
 
 | Protocol | Energy per device | Worst device | Receiver on | Fleet updated after |
 |---|---|---|---|---|

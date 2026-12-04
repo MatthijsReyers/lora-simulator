@@ -36,7 +36,13 @@ class Scenario:
     ping_interval: float = 3600.0
     ping_lead: float = 1.0  # from the start of the interval to the first slot
     ping_slot: float = 3.0  # room for five attempts and an ACK with commands
-    fuota_offset: float = 1800.0  # from the start of the interval to the FUOTA moment
+    fuota_offset: float = 1800.0  # from the start of the interval to the (first) FUOTA moment
+    # How many sensors the gateway updates per interval, each at a FUOTA moment of its own: the
+    # moments are spread evenly from `fuota_offset` to the end of the interval. With more than
+    # one the gateway keeps to `channel_dwell` per pool channel over a whole hour, not only
+    # within a transfer (see the README).
+    updates_per_interval: int = 1
+    budget_window: float = 3600.0  # the hour over which `channel_dwell` is the limit per channel
     image_bytes: int = 100_000
 
     # Modulation, identical for every frame in both directions.
@@ -97,13 +103,18 @@ class Scenario:
     # (`papers/fuota-comparison`) can be given.
     frame_loss: float = 0.0
 
-    def slot_start(self, net_id: int, late: bool = False) -> float:
+    @property
+    def fuota_spacing(self) -> float:
+        """ Seconds between the FUOTA moments of one interval. """
+        return (self.ping_interval - self.fuota_offset) / self.updates_per_interval
+
+    def slot_start(self, net_id: int, late: bool = False, moment: int = 0) -> float:
         """
             Offset of a sensor's ping in every interval: its static slot, or the FUOTA moment it
             is moved to for an update. Sensors are staggered by one slot there too: the sensor
             updated an hour earlier still pings there once, to be moved back.
         """
-        base = self.fuota_offset if late else self.ping_lead
+        base = self.fuota_offset + moment * self.fuota_spacing if late else self.ping_lead
         return base + (net_id - 1) * self.ping_slot
 
     def airtime(self, payload_len: int) -> float:
@@ -142,6 +153,15 @@ class Scenario:
     def burst_time(self, packets: int) -> float:
         """ What one burst adds to the 100 s channel dwell count on both sides. """
         return packets * self.full_packet_airtime + (packets - 1) * self.packet_gap
+
+    @property
+    def transfer_dwell(self) -> float:
+        """ What a transfer without a single repeat adds to the channel dwell counts. """
+        bursts = math.ceil(self.total_packets / self.packets_per_burst)
+        return (
+            self.total_packets * self.full_packet_airtime
+            + (self.total_packets - bursts) * self.packet_gap
+        )
 
     def position(self, net_id: int) -> tuple[float, float]:
         if self.positions is None:

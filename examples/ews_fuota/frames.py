@@ -19,6 +19,7 @@ CMD_MP_START = 0xB0
 CMD_MP_HIGHEST = 0xB1
 CMD_MP_MISSING = 0xB2
 CMD_MP_CANCEL = 0xBC
+DWELL_UNITS = 100  # per second: the dwell count in an MP_START is in units of 10 ms
 
 _NAMES = {
     CMD_SET_PING_SCHEDULE: "ACK+SET_PING_SCHED",
@@ -82,6 +83,17 @@ class Frame:
         return int.from_bytes(self.body[offset:offset + 2], "little")
 
     @property
+    def start_channel(self) -> tuple[int, float]:
+        """
+            Where in the channel pool an MP_START says the transfer begins, and the dwell time in
+            seconds already counted against that channel. An MP_START without it, the firmware's
+            own, begins at the first pool channel with nothing counted.
+        """
+        if len(self.body) < 6:
+            return (0, 0.0)
+        return (self.body[3], int.from_bytes(self.body[4:6], "little") / DWELL_UNITS)
+
+    @property
     def schedule_start(self) -> float:
         """ Seconds from 00:00 at which the schedule of SET_PING_SCHEDULE starts. """
         bits = int.from_bytes(self.body[1:1 + SCHEDULE_CONFIG_LEN], "little")
@@ -122,8 +134,16 @@ def set_ping_schedule(net_id: int, start: float, interval: float) -> Frame:
     return Frame(net_id, downlink=True, body=body)
 
 
-def mp_start(net_id: int, total_packets: int) -> Frame:
+def mp_start(net_id: int, total_packets: int, start_channel: tuple[int, float] | None = None) -> Frame:
+    """
+        `start_channel` is not part of the firmware's MP_START (ASSUMPTION, see the README): the
+        pool channel the transfer begins on and the dwell already counted against it, for a
+        gateway that carries its channel rotation from one transfer into the next.
+    """
     body = bytes([CMD_MP_START]) + total_packets.to_bytes(2, "little")
+    if start_channel is not None:
+        (position, dwell) = start_channel
+        body += bytes([position]) + round(dwell * DWELL_UNITS).to_bytes(2, "little")
     return Frame(net_id, downlink=True, body=body)
 
 

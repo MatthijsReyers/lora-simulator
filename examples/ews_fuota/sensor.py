@@ -108,7 +108,7 @@ class Sensor:
             await self.radio.off()
             await sim.sleep(self.scenario.accept_delay)
             self.sessions += 1
-            outcome = await self.download(reply.u16)
+            outcome = await self.download(reply.u16, *reply.start_channel)
             if outcome == "complete":
                 await self.radio.off()
                 self.update_completed = sim.current_time()
@@ -151,16 +151,17 @@ class Sensor:
         return None
 
 
-    async def download(self, total_packets: int) -> str:
-        """ The receiving side of a multi-packet transfer, after libs/transport/download.rs. """
+    async def download(self, total_packets: int, position: int = 0, dwell: float = 0.0) -> str:
+        """
+            The receiving side of a multi-packet transfer, after libs/transport/download.rs.
+            It begins on pool channel `position`, with `dwell` already counted against it.
+        """
         scenario = self.scenario
 
         if not await self.transmit(frames.uplink_ack(self.net_id)):
             return "lost"
 
         pool = scenario.channel_pool
-        position = 0
-        dwell = 0.0
         # After a hop: the channel and dwell count to go back to while the gateway stays silent.
         look_back: tuple[int, float] | None = None
         self.radio.set_channel(pool[position])

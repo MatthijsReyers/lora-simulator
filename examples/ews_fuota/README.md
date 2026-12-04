@@ -25,6 +25,7 @@ pipenv run python examples/ews_fuota/main.py --sensors 10 --hours 24 --image-byt
 ```
 
 Other options: `--burst-packets` (fragments per burst, default as many as fit in 1 s),
+`--updates-per-interval` (sensors updated per hour, default 1),
 `--fuota-offset`, `--ping-interval`, `--ping-slot`, `--sf`, `--downlink-loss`, `--uplink-loss`,
 `--frame-loss`, `--seed`, `--out`.
 Results go to `examples/ews_fuota/data/<run name>/`. To draw who transmits when and on which
@@ -94,7 +95,43 @@ Sensor 10 dBm, gateway 14 dBm. No encryption or MIC.
 Sensor energy follows the firmware's own model (`libs/energy`, 3.6 V): receive 17.3 mW,
 transmit 54 mW at 10 dBm, MCU 18 mW while awake, 5 µW asleep, 752 µJ per radio session.
 
+## Several updates per hour
+
+`--updates-per-interval 4` has the gateway update four sensors per hour instead of one: the
+lowest four net IDs that still need the image, each moved to a FUOTA moment of its own. The
+moments are spread evenly from `--fuota-offset` to the end of the hour (450 s apart by default),
+and within a moment sensors are staggered by one ping slot per net ID as before.
+
+What bounds the number is the airtime the pool allows: 100 s per hour on each of the seven
+channels. A 100 kB image is 160 s of fragments, 167 s as the dwell count has it (it includes
+the gaps within a burst), so four transfers fit in the 700 s and five do not. To keep every
+channel within its 100 s the gateway does two things it does not do for one update per hour:
+
+- **The channel rotation carries over.** A transfer goes on at the pool channel, and with the
+  dwell count, the previous one ended with. Starting every transfer on the first channel, as
+  the firmware does, would put 400 s there. The sensor has to know where to begin, so
+  `MP_START` is 3 bytes longer: the pool channel and the dwell counted against it, in units
+  of 10 ms.
+- **A transfer that does not fit is put off.** Before `MP_START` the gateway adds up the
+  bursts of the hour that would end with this transfer; if a transfer without repeats would
+  take that over 700 s, the sensor is moved back to its static slot and offered the update in
+  the next hour. Because the channels are used in turn, staying within the total keeps each
+  channel within its share, give or take the burst that crosses the 100 s (a hop happens
+  between bursts).
+
+`main.py` prints the most the gateway transmitted on one pool channel within any one hour,
+counted from its radio log, and how many updates were put off.
+
 ## Assumptions and gaps
+
+- **Several updates per hour are not in the firmware.** Neither the extra bytes of `MP_START`
+  nor a rotation that carries over exist there; with `--updates-per-interval 1` neither is
+  used and the frames are the firmware's.
+- A sensor that acknowledges the burst after which the channel changes moves on, and comes back
+  to look for the gateway only after a full receive window without a frame. When that
+  acknowledgement is lost the gateway asks three times, 1.5 s apart, on the old channel and
+  cancels: with bursts of 12 the window is 7.4 s and the sensor is back too late, so the
+  transfer fails and is offered again an hour later.
 
 - **The gateway's FUOTA sender was not available.** Burst size, the 20 ms gap, the 1.5 s answer
   wait, three asks and the 100 s dwell are the sensor firmware's mirror of it

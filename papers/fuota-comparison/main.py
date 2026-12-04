@@ -6,8 +6,11 @@
 
     One layout file is written and handed to every protocol, each protocol runs in a process of
     its own (a process can only hold one simulation), and the cost of the update is worked out
-    for every device with the same energy model (`simulator/lora/radio_usage.py`). Results go to
-    `data/<run name>/`. Run from the repository root; see README.md.
+    for every device with the same energy model (`simulator/lora/radio_usage.py`). That is one
+    campaign; `--seeds 1-100` runs a hundred of them, each with a deployment of its own. Results
+    go to `data/<scenario>/seed<n>/`, and what `data/<scenario>/` itself holds is worked out from
+    every campaign found there, so seeds can be added in later runs. Run from the repository
+    root; see README.md.
 """
 import argparse
 import math
@@ -26,6 +29,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
+from scipy import stats
 
 from simulator.layout import uniform_disc, write_layout
 
@@ -53,7 +57,7 @@ class Variant:
     exit_codes: tuple[int, ...] = (0,)  # with which the run counts as a result
 
 
-def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]:
+def variants(args: argparse.Namespace, seed: int, layout: Path, out: Path) -> list[Variant]:
     firmware = int(args.firmware_kb * 1000)
     duty_percent = str(args.duty_cycle)
     duty_fraction = str(args.duty_cycle / 100)
@@ -63,10 +67,10 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
         "--frame-loss", str(args.loss), "--shadowing", str(args.shadowing),
         "--sensitivity", str(args.sensitivity),
     ]
-    # EWS updates one sensor per hour and tries again an hour later when a transfer fails,
+    # EWS updates a few sensors per hour and tries again an hour later when a transfer fails,
     # so it needs room for the retries once frames get lost.
     lossy = args.loss or args.shadowing
-    ews_hours = args.nodes + 2 if not lossy else 3 * args.nodes + 2
+    ews_hours = (1 if not lossy else 3) * math.ceil(args.nodes / args.ews_updates_per_hour) + 2
 
     def ews(name: str, label: str, burst: int | None) -> Variant:
         directory = out / name
@@ -76,9 +80,10 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
             [
                 "--layout-file", str(layout), "--exponent", exponent,
                 "--image-bytes", str(firmware), "--hours", str(ews_hours),
-                "--seed", str(args.seed), "--out", str(directory),
+                "--seed", str(seed), "--out", str(directory),
                 "--sensor-tx-power", str(args.ews_tx_power),
                 "--ping-interval", str(args.uplink_interval),
+                "--updates-per-interval", str(args.ews_updates_per_hour),
             ] + loss + burst_arguments,
             "sensors.csv", "completed_at_s",
         )
@@ -90,7 +95,7 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
             [
                 "--layout-file", str(layout), "--exponent", exponent,
                 "--image-size", str(firmware), "--duty-cycle", duty_fraction,
-                "--uplink-interval", str(args.uplink_interval), "--seed", str(args.seed),
+                "--uplink-interval", str(args.uplink_interval), "--seed", str(seed),
                 "--nodes-csv", str(directory / "nodes.csv"), "--log-level", "WARNING",
                 "--setup-attempts", str(args.lorawan_setup_attempts),
             ] + loss + extra,
@@ -105,7 +110,7 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
             [
                 "--method", method, "--layout-file", str(layout), "--exponent", exponent,
                 "--no-fading", "--per-device-duty-cycle", "--duty-cycle", duty_percent,
-                "--firmware-kb", str(args.firmware_kb), "--seed", str(args.seed),
+                "--firmware-kb", str(args.firmware_kb), "--seed", str(seed),
                 "--uplink-interval", str(args.uplink_interval),
                 "--output-dir", str(out / name),
             ] + loss,
@@ -127,7 +132,7 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
             "--layout-file", str(layout), "--firmware-kb", str(args.firmware_kb),
             "--fragment-size", str(fragment_size), "--exponent", exponent,
             "--reference-loss", str(FREE_SPACE_LOSS_1M), "--no-fading",
-            "--interference", "none", "--duty-cycle", duty_percent, "--seed", str(args.seed),
+            "--interference", "none", "--duty-cycle", duty_percent, "--seed", str(seed),
     ]
 
     def sequential_lorawan(name: str, label: str, last_sf: int, extra: list[str]) -> Variant:
@@ -140,7 +145,7 @@ def variants(args: argparse.Namespace, layout: Path, out: Path) -> list[Variant]
             "--reference-loss", str(FREE_SPACE_LOSS_1M), "--no-fading",
             "--duty-cycle", duty_percent, "--uplink-interval", str(args.uplink_interval),
             "--setup-attempts", str(args.lorawan_setup_attempts),
-            "--max-hours", str(args.sequential_max_hours), "--seed", str(args.seed),
+            "--max-hours", str(args.sequential_max_hours), "--seed", str(seed),
             "--output-dir", str(out / name), *loss, *extra,
         ], "*_nodes.csv", "completed_at")
 
@@ -195,7 +200,7 @@ def run(variant: Variant, out: Path) -> pd.DataFrame:
     result.insert(0, "protocol", variant.name)
     result.insert(1, "label", variant.label)
     result["completed_at_s"] = nodes[variant.completed_column].where(nodes["cmp_updated"])
-    print(f"  {variant.label}: {time.time() - started:.0f} s")
+    print(f"  {out.name}, {variant.label}: {time.time() - started:.0f} s", flush=True)
     return result
 
 
@@ -224,8 +229,48 @@ def summarise(nodes: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def number(value: float) -> str:
-    return f"{value:.0f}" if value >= 100 else f"{value:.1f}" if value >= 10 else f"{value:.2f}"
+def aggregate(campaigns: pd.DataFrame) -> pd.DataFrame:
+    """
+        One row per protocol from one row per protocol and campaign. A campaign is one sample:
+        the devices within it share a deployment and a gateway, so the confidence intervals are
+        those of the mean over the campaigns (Student's t, 95%), and there is none for one.
+    """
+    rows = []
+    for ((protocol, label), group) in campaigns.groupby(["protocol", "label"], sort=False):
+        def interval(column: str) -> float:
+            values = group[column].dropna()
+            if len(values) < 2:
+                return float("nan")
+            return stats.t.ppf(0.975, len(values) - 1) * values.std(ddof=1) / math.sqrt(len(values))
+
+        row = {
+            "protocol": protocol,
+            "label": label,
+            "campaigns": len(group),
+            "devices": int(group["devices"].sum()),
+            "updated": int(group["updated"].sum()),
+            "energy_mean_j": group["energy_mean_j"].mean(),
+            "energy_ci_j": interval("energy_mean_j"),
+            "energy_min_j": group["energy_min_j"].min(),
+            "energy_worst_j": group["energy_worst_j"].max(),
+        }
+        for column in ["tx_j", "rx_j", "mcu_j", "sleep_j", "radio_startup_j", "radio_startups",
+                       "tx_s", "rx_s", "device_time_h"]:
+            row[column] = group[column].mean()
+        # A campaign that updated no device has no fleet time and is left out of these.
+        row["fleet_time_h"] = group["fleet_time_h"].mean()
+        row["fleet_time_ci_h"] = interval("fleet_time_h")
+        row["fleet_time_min_h"] = group["fleet_time_h"].min()
+        row["fleet_time_max_h"] = group["fleet_time_h"].max()
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def number(value: float, interval: float = float("nan")) -> str:
+    decimals = 0 if value >= 100 else 1 if value >= 10 else 2
+    if math.isnan(interval):
+        return f"{value:.{decimals}f}"
+    return f"{value:.{decimals}f} ± {interval:.{decimals}f}"
 
 
 def plot(summary: pd.DataFrame, path: Path, subtitle: str) -> None:
@@ -237,6 +282,8 @@ def plot(summary: pd.DataFrame, path: Path, subtitle: str) -> None:
     )
 
     # Energy spans two orders of magnitude, hence dots on a logarithmic axis instead of bars.
+    # A confidence interval would vanish behind its dot there, so it is in the label and the
+    # line is the range of the devices.
     energy.hlines(rows, summary["energy_min_j"], summary["energy_worst_j"], color=SERIES, linewidth=2)
     energy.plot(
         summary["energy_mean_j"], rows, "o", color=SERIES, markersize=8,
@@ -245,16 +292,17 @@ def plot(summary: pd.DataFrame, path: Path, subtitle: str) -> None:
     energy.set_xscale("log")
     for row in summary.itertuples():
         energy.annotate(
-            f"{number(row.energy_mean_j)} J", (row.energy_worst_j, row.Index), xytext=(9, 0),
-            textcoords="offset points", va="center", fontsize=9, color=INK,
+            f"{number(row.energy_mean_j, row.energy_ci_j)} J", (row.energy_worst_j, row.Index),
+            xytext=(9, 0), textcoords="offset points", va="center", fontsize=9, color=INK,
         )
     (low, high) = (summary["energy_min_j"].min(), summary["energy_worst_j"].max())
-    energy.set_xlim(low / 1.6, high * 3.2)
+    energy.set_xlim(low / 1.6, high * 4.5)
     energy.set_xlabel("energy per device for one update (J, logarithmic)", color=MUTED, fontsize=9)
     energy.set_yticks(list(rows))
     energy.set_yticklabels(summary["label"], color=INK, fontsize=9)
     energy.set_ylim(len(summary) - 0.5, -0.5)
 
+    duration.hlines(rows, summary["fleet_time_min_h"], summary["fleet_time_max_h"], color=SERIES, linewidth=2)
     duration.plot(
         summary["fleet_time_h"], rows, "o", color=SERIES, markersize=8,
         markeredgecolor=SURFACE, markeredgewidth=1.5,
@@ -264,15 +312,20 @@ def plot(summary: pd.DataFrame, path: Path, subtitle: str) -> None:
             duration.annotate("no device updated", (0, row.Index), xytext=(9, 0),
                               textcoords="offset points", va="center", fontsize=9, color=INK)
             continue
+        if row.updated == row.devices:
+            share = ""
+        elif row.campaigns == 1:
+            share = f" ({row.updated}/{row.devices} updated)"
+        else:
+            share = f" ({row.updated / row.devices:.1%} of devices updated)"
         duration.annotate(
-            f"{row.fleet_time_h:.1f} h" + ("" if row.updated == row.devices
-                                           else f" ({row.updated}/{row.devices} updated)"),
-            (row.fleet_time_h, row.Index), xytext=(9, 0), textcoords="offset points",
+            f"{number(row.fleet_time_h, row.fleet_time_ci_h)} h" + share,
+            (row.fleet_time_max_h, row.Index), xytext=(9, 0), textcoords="offset points",
             va="center", fontsize=9, color=INK,
         )
     # A protocol that updated no device has no fleet time, and when none did there is no axis.
-    longest = summary["fleet_time_h"].max()
-    duration.set_xlim(0, longest * 1.3 if longest > 0 else 1.0)
+    longest = summary["fleet_time_max_h"].max()
+    duration.set_xlim(0, longest * 1.45 if longest > 0 else 1.0)
     duration.set_xlabel("time until the last device is updated (h)", color=MUTED, fontsize=9)
 
     for ax in (energy, duration):
@@ -290,6 +343,16 @@ def plot(summary: pd.DataFrame, path: Path, subtitle: str) -> None:
     figure.text(0.012, 0.9, subtitle, color=MUTED, fontsize=9, va="top")
     figure.tight_layout(rect=(0, 0, 1, 0.88))
     figure.savefig(path, dpi=150, facecolor=SURFACE)
+    plt.close(figure)
+
+
+def seed_list(tokens: list[str]) -> list[int]:
+    """ `1 2 5` or `1-100`, or both. """
+    seeds: set[int] = set()
+    for token in tokens:
+        (first, _, last) = token.partition("-")
+        seeds.update(range(int(first), int(last or first) + 1))
+    return sorted(seeds)
 
 
 def main() -> None:
@@ -317,6 +380,9 @@ def main() -> None:
     parser.add_argument("--ews-tx-power", type=int, default=14,
                         help="transmit power in dBm of the EWS sensors, which is 10 in the real "
                              "system; every other device sends at 14")
+    parser.add_argument("--ews-updates-per-hour", type=int, default=4,
+                        help="sensors the EWS gateway updates per uplink interval; 4 transfers of "
+                             "100 kB are what its 100 s per hour on each of 7 channels has room for")
     parser.add_argument("--sensitivity", type=float, default=-105.0,
                         help="receiver sensitivity in dBm at SF7 of every radio, 2.5 dB better "
                              "per spreading factor up")
@@ -324,12 +390,15 @@ def main() -> None:
                         help="standard deviation in dB of the shadowing, drawn for every frame")
     parser.add_argument("--loss", type=float, default=0.0,
                         help="share of the frames (0 to 1) every receiver loses, in both directions")
-    parser.add_argument("--seed", type=int, default=1, help="node placement and every protocol's own seed")
+    parser.add_argument("--seeds", nargs="+", default=["1"], metavar="SEED",
+                        help="one campaign per seed, which sets the node placement and every "
+                             "protocol's own seed: numbers and ranges such as 1-100")
     parser.add_argument("--only", nargs="+", default=None, help="run only these protocol names")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     args = parser.parse_args()
 
-    name = f"n{args.nodes}_r{args.radius:g}_fw{args.firmware_kb:g}kb_s{args.seed}"
+    seeds = seed_list(args.seeds)
+    name = f"n{args.nodes}_r{args.radius:g}_fw{args.firmware_kb:g}kb"
     if args.exponent != 3.2:
         name += f"_exp{args.exponent:g}"
     if args.shadowing:
@@ -344,43 +413,75 @@ def main() -> None:
     for (option, tag) in [
         ("duty_cycle", "dc"), ("uplink_interval", "ul"), ("class_b_periodicity", "bper"),
         ("class_b_unicast_slots", "bslots"), ("lorawan_setup_attempts", "setup"),
-        ("sequential_max_hours", "seqh"),
+        ("sequential_max_hours", "seqh"), ("ews_updates_per_hour", "ewsper"),
     ]:
         if getattr(args, option) != parser.get_default(option):
             name += f"_{tag}{getattr(args, option):g}"
-    out = HERE / "data" / name
-    out.mkdir(parents=True, exist_ok=True)
-    layout = out / "layout.csv"
-    write_layout(layout, uniform_disc(args.nodes, args.radius, random.Random(args.seed)))
+    scenario = HERE / "data" / name
+    order = [variant.name for variant in variants(args, 0, scenario, scenario)]
+    names = [name for name in order if not args.only or name in args.only]
+    print(f"{len(names)} protocols on {args.nodes} nodes within {args.radius:g} m, "
+          f"{args.firmware_kb:g} kB firmware, {len(seeds)} campaign{'s' if len(seeds) > 1 else ''}")
 
-    chosen = [v for v in variants(args, layout, out) if not args.only or v.name in args.only]
-    print(f"{len(chosen)} protocols on {args.nodes} nodes within {args.radius:g} m, "
-          f"{args.firmware_kb:g} kB firmware")
+    failed = []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        nodes = pd.concat(pool.map(lambda variant: run(variant, out), chosen), ignore_index=True)
-    if args.only and (out / "comparison_nodes.csv").exists():
-        # A rerun of some protocols keeps the earlier results of the others.
-        earlier = pd.read_csv(out / "comparison_nodes.csv")
-        order = [variant.name for variant in variants(args, layout, out)]
-        # Results of protocols that are no longer part of the comparison are dropped.
-        kept = earlier[earlier["protocol"].isin(order) & ~earlier["protocol"].isin(nodes["protocol"])]
-        nodes = pd.concat([kept, nodes], ignore_index=True)
-        nodes = nodes.sort_values("protocol", key=lambda names: names.map(order.index), kind="stable")
-    nodes.to_csv(out / "comparison_nodes.csv", index=False, float_format="%.6g")
+        pending = {}
+        for seed in seeds:
+            out = scenario / f"seed{seed}"
+            out.mkdir(parents=True, exist_ok=True)
+            layout = out / "layout.csv"
+            write_layout(layout, uniform_disc(args.nodes, args.radius, random.Random(seed)))
+            chosen = [v for v in variants(args, seed, layout, out) if v.name in names]
+            pending[out] = [pool.submit(run, variant, out) for variant in chosen]
+        for (out, runs) in pending.items():
+            try:
+                nodes = pd.concat([job.result() for job in runs], ignore_index=True)
+            except RuntimeError as error:
+                # One campaign that fails must not cost the others their results.
+                print(f"  {out.name} is left out: {error}", flush=True)
+                failed.append(out.name)
+                continue
+            if args.only and (out / "comparison_nodes.csv").exists():
+                # A rerun of some protocols keeps the earlier results of the others.
+                earlier = pd.read_csv(out / "comparison_nodes.csv")
+                # Results of protocols that are no longer part of the comparison are dropped.
+                kept = earlier[earlier["protocol"].isin(order) & ~earlier["protocol"].isin(nodes["protocol"])]
+                nodes = pd.concat([kept, nodes], ignore_index=True)
+                nodes = nodes.sort_values("protocol", key=lambda names: names.map(order.index), kind="stable")
+            nodes.to_csv(out / "comparison_nodes.csv", index=False, float_format="%.6g")
+            summarise(nodes).to_csv(out / "comparison_summary.csv", index=False, float_format="%.6g")
 
-    summary = summarise(nodes)
-    summary.to_csv(out / "comparison_summary.csv", index=False, float_format="%.6g")
+    # Every campaign of this scenario that is on disk, those of earlier runs included.
+    found = sorted(scenario.glob("seed*/comparison_summary.csv"), key=lambda file: int(file.parent.name[4:]))
+    if not found:
+        sys.exit("no campaign completed")
+    campaigns = pd.concat(
+        [pd.read_csv(file).assign(seed=int(file.parent.name[4:])) for file in found], ignore_index=True,
+    )
+    campaigns = campaigns[campaigns["protocol"].isin(order)]
+    campaigns = campaigns.sort_values("protocol", key=lambda names: names.map(order.index), kind="stable")
+    campaigns.insert(0, "seed", campaigns.pop("seed"))
+    campaigns.to_csv(scenario / "comparison_campaigns.csv", index=False, float_format="%.6g")
+
+    summary = aggregate(campaigns)
+    summary.to_csv(scenario / "comparison_summary.csv", index=False, float_format="%.6g")
     shown = summary.drop(columns=["protocol", "energy_min_j"]).rename(columns={"label": "protocol"})
     print(shown.to_string(index=False, float_format=lambda value: f"{value:.3g}"))
 
+    count = len(found)
     subtitle = (
         f"{args.nodes} nodes within {args.radius:g} m, {args.firmware_kb:g} kB image, SF7, "
         f"exponent {args.exponent:g}, {args.shadowing:g} dB shadowing, "
         f"{f'{args.loss:.0%} frame loss' if args.loss else 'no loss'}; "
-        f"dot: mean device, line: best to worst device"
+    ) + (
+        "one campaign; dot: mean device, line: best to worst device" if count == 1 else
+        f"{count} campaigns\ndot: mean of the campaigns ± 95% confidence interval, "
+        f"line: best to worst device, shortest to longest campaign"
     )
-    plot(summary, out / "comparison.png", subtitle)
-    print(f"results in {out}")
+    plot(summary, scenario / "comparison.png", subtitle)
+    print(f"results in {scenario}")
+    if failed:
+        sys.exit(f"failed: {', '.join(failed)}")
 
 
 if __name__ == "__main__":
